@@ -83,8 +83,36 @@ class PausableCoordinator:
         return self.data if self.data is not None else UpdateReport()
 
 
+class TransitionLog:
+    """Log a component going quiet, and coming back, exactly once.
+
+    A mixin beside `PausableCoordinator`, shared by every coordinator whose
+    poll reports per component (`log-when-unavailable` on the quality scale).
+    A subclass sets `_failing` to an empty set in its `__init__`.
+    """
+
+    name: str
+    logger: logging.Logger
+    _failing: set[str]
+
+    def _log_transitions(self, report: UpdateReport) -> None:
+        """Log each component that stopped, or started, answering this poll."""
+        for name, cause in report.failed.items():
+            if name not in self._failing:
+                self._failing.add(name)
+                self.logger.warning(
+                    "%s: %s did not answer and keeps its previous values: %s",
+                    self.name,
+                    name,
+                    cause,
+                )
+        for name in report.updated & self._failing:
+            self._failing.discard(name)
+            self.logger.info("%s: %s is answering again", self.name, name)
+
+
 class InverterCoordinator[DeviceT: Inverter](
-    PausableCoordinator, DataUpdateCoordinator[UpdateReport]
+    PausableCoordinator, TransitionLog, DataUpdateCoordinator[UpdateReport]
 ):
     """Poll one group of an entry's own inverter's registers, hybrid or string.
 
@@ -201,21 +229,6 @@ class InverterCoordinator[DeviceT: Inverter](
     def _nothing_answered(self, report: UpdateReport) -> bool:
         """Whether this poll got no answer worth keeping the entry up for."""
         return not report.updated
-
-    def _log_transitions(self, report: UpdateReport) -> None:
-        """Log a component going quiet, and coming back, exactly once."""
-        for name, cause in report.failed.items():
-            if name not in self._failing:
-                self._failing.add(name)
-                _LOGGER.warning(
-                    "%s: %s did not answer and keeps its previous values: %s",
-                    self.name,
-                    name,
-                    cause,
-                )
-        for name in report.updated & self._failing:
-            self._failing.discard(name)
-            _LOGGER.info("%s: %s is answering again", self.name, name)
 
 
 class SungrowDataUpdateCoordinator(InverterCoordinator[SungrowInverter]):
@@ -846,13 +859,21 @@ class SungrowRuntimeData:
 
     @property
     def has_wallbox(self) -> bool:
-        """Whether a Sungrow wallbox answers on this entry's bus.
+        """Whether a Sungrow wallbox is coupled to this entry's inverter.
 
-        Either this entry reads it, or it found it and left it to an entry of
-        its own (`wallbox_elsewhere`) -- both mean the wallbox is on the
-        inverter's bus, which is what an inverter manages.
+        The inverter's charger access port reads a port
+        (`Capability.EV_CHARGER_PORT`, wiki: register-33539), which holds
+        where nothing reaches the wallbox from here, an inverter on its LAN
+        cable among them. Or this entry reads the wallbox, or found it and
+        left it to an entry of its own (`wallbox_elsewhere`) -- both mean it
+        answered at unit 3 behind the WiNet-S, which it does only on the
+        inverter's RS485-1, the port an inverter manages it on.
         """
-        return self.wallbox is not None or self.wallbox_elsewhere is not None
+        return (
+            Capability.EV_CHARGER_PORT in self.capabilities
+            or self.wallbox is not None
+            or self.wallbox_elsewhere is not None
+        )
 
     def serves(self, description: object) -> bool:
         """Whether this description should exist on this entry.
@@ -869,9 +890,9 @@ class SungrowRuntimeData:
         # A wallbox to drive, or none of the wallbox controls. The capability
         # behind them is granted by holding 33541 reading a named mode, and
         # that word reads 161 (PV surplus) at 16.0 A on houses with no wallbox
-        # at all (wiki: device-wallbox, "nothing on the inverter alone tells
-        # it either"), so the block's factory state would otherwise offer
-        # somebody four controls for a wallbox they have not got.
+        # at all (wiki: device-wallbox, "33541 doesn't tell it; 33539 does"),
+        # so the block's factory state would otherwise offer somebody four
+        # controls for a wallbox they have not got.
         if required is Capability.EV_CHARGER_CONTROL and not self.has_wallbox:
             return False
         replaced = getattr(description, "replaced_by", None)
