@@ -233,6 +233,10 @@ class DiagnosisRunner:
         #: Every kept capability test run, folded into one block, or None.
         #: Survives a read-only run and a restart (`capability_test.LEDGER_KEY`).
         self._folded: dict[str, Any] | None = None
+        #: An SG's kept runs of its own test, for this firmware, oldest first
+        #: (`documented_capability_test.ledger_store`): what its auto repeat
+        #: waits on.
+        self.documented_runs: list[dict[str, Any]] = []
         #: Runs started on their own while a person has switched it on.
         self.continuous = ContinuousCapabilityTest(hass, entry, self)
         #: Whether a capability test leaves out the checks earlier runs
@@ -846,12 +850,18 @@ class DiagnosisRunner:
                             on_progress=lambda label: self._on_progress(
                                 0.5, f"{PART_B}: {label}"
                             ),
+                            skip=self._documented_established(),
                         )
                         if capability_test
                         else await documented.async_section(self.hass, self.entry)
                     )
                     if section is not None:
                         document[documented.DOCUMENT_KEY] = section
+                        self.documented_runs = list(section.get("runs") or [])
+                    if capability_test and documented.left_changed(section):
+                        # The next run would save the test's values as the
+                        # owner's, as on a hybrid.
+                        self.continuous.async_turn_off(LEFT_CHANGED)
                 elif capability_test:
                     block = await self._async_capability_test(share)
                     # Checked through the door on its own first, then kept
@@ -926,6 +936,37 @@ class DiagnosisRunner:
                 self.entry.title,
             )
 
+    @property
+    def documented_tests(self) -> bool:
+        """Whether this entry's test is a documented device's (an SG's) table."""
+        from .documented_capability_test import kind_of
+
+        return kind_of(self.entry) is not None
+
+    def _documented_established(self) -> frozenset[str]:
+        """Return the checks a documented run leaves out: what kept runs established.
+
+        Always under auto repeat; in a single run while *skip completed
+        tests* is on, as on a hybrid.
+        """
+        from sungrow_modbus.capability_test import documented_ledger
+
+        if not (self.skip_established or self.continuous.active):
+            return frozenset()
+        return documented_ledger.established(self.documented_runs)
+
+    def documented_awaited(self) -> list[tuple[str, str]]:
+        """Return (check, what it needs) for every check auto repeat waits on."""
+        from . import documented_capability_test as documented
+
+        return documented.awaited(self.entry, self.documented_runs)
+
+    def documented_due(self) -> list[str]:
+        """Return the awaited checks the device's last poll can answer."""
+        from . import documented_capability_test as documented
+
+        return documented.due(self.entry, self.documented_runs)
+
     async def async_load_ledger(self) -> None:
         """Fold the runs kept from before a restart, for this firmware."""
         from .capability_test import (
@@ -933,6 +974,13 @@ class DiagnosisRunner:
             async_plausibility_load,
             firmware_of,
         )
+
+        if self.documented_tests:
+            from . import documented_capability_test as documented
+
+            self.documented_runs = await documented.async_ledger_runs(
+                self.hass, self.entry, documented.firmware_of(self.entry)
+            )
 
         firmware = firmware_of(self._device())
         runs = await async_ledger_runs(self.hass, self.entry, firmware)

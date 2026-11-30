@@ -1,26 +1,32 @@
-"""The capability test of an SG, on the documented-device engine.
+"""The capability test of a device a protocol document describes.
 
-The library's `capability_test.documented` runs a table and puts it back; the
-SG's table is `string_inverter.capability_test`. This keeps what has to
-outlive a run, as `wallbox_capability_test.py` does for the wallbox:
+The library's `capability_test.documented` runs a table and puts it back. Two
+devices have a table: an SG (`string_inverter.capability_test`) and an
+iHomeManager (`ihomemanager.capability_test`); a Logger has none yet. Each is
+a `Kind` here, chosen by the entry's kind. This keeps what has to outlive a
+run, as `wallbox_capability_test.py` does for the wallbox:
 
 * **the snapshot**, saved before the first write and removed only once every
   control is back. One left at setup is a house still carrying a test's
   values: it is reported in Repairs, never written at setup, and put back
   first by the next run or by the repair.
-* **the ledger**: every run kept for the SG's firmware -- its type code, ARM
-  and DSP -- for 30 days, folded per check into the diagnosis document.
-* **the consents**: the limitation checks until switched off, start/stop only
-  once switched on, from the entry's options.
+* **the ledger**: every run kept for the device's firmware (an SG's type
+  code, ARM and DSP; an iHomeManager's application version) for 30 days,
+  folded per check into the diagnosis document.
+* **the consents**: from the entry's options. An SG's limitation checks until
+  switched off and start/stop only once switched on; an iHomeManager's
+  readbacks and its feed-in cap until switched off (its own options page).
 
-The run itself is part B of the diagnosis (`diagnosis.py`), under the entry's
-polling pause and with its controls held (`write_owner`).
+The run itself is part B of the diagnosis (`diagnosis.py` for an SG,
+`device_diagnosis.py` for an iHomeManager), under the entry's polling pause
+and with its controls held (`write_owner`).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 import logging
 from typing import Any
@@ -29,54 +35,205 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from sungrow_modbus.capability_test import documented, documented_ledger as ledger
+from sungrow_modbus.ihomemanager import capability_test as ihm
 from sungrow_modbus.string_inverter import capability_test as sg
 
 from .const import (
+    CONF_CAPABILITY_TEST_IHM_FEED_IN,
+    CONF_CAPABILITY_TEST_IHM_READBACK,
     CONF_CAPABILITY_TEST_SG_LIMITATION,
     CONF_CAPABILITY_TEST_SG_START_STOP,
+    CONF_KIND,
+    DEFAULT_CAPABILITY_TEST_IHM_FEED_IN,
+    DEFAULT_CAPABILITY_TEST_IHM_READBACK,
     DEFAULT_CAPABILITY_TEST_SG_LIMITATION,
     DEFAULT_CAPABILITY_TEST_SG_START_STOP,
     DOMAIN,
+    KIND_IHOMEMANAGER,
+    KIND_STRING_INVERTER,
 )
 from .coordinator import SungrowConfigEntry
 from .write_owner import async_test_owns_writes
 
 _LOGGER = logging.getLogger(__name__)
 
-SNAPSHOT_KEY = f"{DOMAIN}.sg_capability_snapshot"
-LEDGER_KEY = f"{DOMAIN}.sg_capability_ledger"
 STORE_VERSION = 1
 
 #: How many runs, and how old, the ledger keeps for one firmware.
 LEDGER_MAX_RUNS = 50
 LEDGER_MAX_AGE = timedelta(days=30)
 
-#: The document's key for the folded runs.
-DOCUMENT_KEY = "sg_capability_test"
+
+def _sg_checks(entry: SungrowConfigEntry) -> frozenset[str]:
+    """Return the SG checks the owner allows, from the entry's options."""
+    options = entry.options
+    allowed: set[str] = set()
+    if options.get(
+        CONF_CAPABILITY_TEST_SG_LIMITATION, DEFAULT_CAPABILITY_TEST_SG_LIMITATION
+    ):
+        allowed |= sg.LIMITATION_CHECKS
+    if options.get(
+        CONF_CAPABILITY_TEST_SG_START_STOP, DEFAULT_CAPABILITY_TEST_SG_START_STOP
+    ):
+        allowed |= sg.START_STOP_CHECKS
+    return frozenset(allowed)
 
 
-def _store(hass: HomeAssistant, entry: SungrowConfigEntry, key: str) -> Store[Any]:
-    return Store(hass, STORE_VERSION, f"{key}.{entry.entry_id}")
+def _ihm_checks(entry: SungrowConfigEntry) -> frozenset[str]:
+    """Return the iHomeManager checks the owner allows, from the entry's options."""
+    options = entry.options
+    allowed: set[str] = set()
+    if options.get(
+        CONF_CAPABILITY_TEST_IHM_READBACK, DEFAULT_CAPABILITY_TEST_IHM_READBACK
+    ):
+        allowed |= ihm.READBACK_CHECKS
+    if options.get(
+        CONF_CAPABILITY_TEST_IHM_FEED_IN, DEFAULT_CAPABILITY_TEST_IHM_FEED_IN
+    ):
+        allowed |= ihm.EFFECT_CHECKS
+    return frozenset(allowed)
 
 
-def snapshot_store(hass: HomeAssistant, entry: SungrowConfigEntry) -> Store[Any]:
-    """Return this entry's SG snapshot store."""
-    return _store(hass, entry, SNAPSHOT_KEY)
+def _ihm_polled(entry: SungrowConfigEntry) -> dict[str, Any]:
+    """Return the iHomeManager as last polled, in W, in `ihm.sample`'s shape."""
+    device = _ihm_device(entry)
+    if device is None:
+        return {}
+
+    def watts(name: str) -> int | None:
+        kw = _field(device, name)
+        return None if kw is None else round(float(kw) * 1000)
+
+    return {
+        "rated_w": watts("total_rated_active_power"),
+        "inverter_w": watts("inverter_active_power"),
+        "grid_w": watts("grid_active_power"),
+        "load_w": watts("load_active_power"),
+    }
 
 
-def ledger_store(hass: HomeAssistant, entry: SungrowConfigEntry) -> Store[Any]:
-    """Return this entry's SG ledger store."""
-    return _store(hass, entry, LEDGER_KEY)
+def _sg_device(entry: SungrowConfigEntry) -> Any:
+    return entry.runtime_data.inverter_coordinator.device
+
+
+def _ihm_device(entry: SungrowConfigEntry) -> Any:
+    """Return the polled iHomeManager, or None where no tier polls it."""
+    coordinator = next(iter(entry.runtime_data.ihomemanager.values()), None)
+    return None if coordinator is None else coordinator.device
+
+
+def _field(device: Any, name: str) -> Any:
+    try:
+        return device.field(name)
+    except AttributeError:
+        return None
+
+
+def _sg_polled(entry: SungrowConfigEntry) -> dict[str, Any]:
+    """Return the SG as its coordinators last polled it, in `sg.sample`'s shape.
+
+    What auto repeat judges `sg.NEEDS` against between runs: no read of its
+    own. A field not polled yet is None, and no need is met by None.
+    """
+    device = _sg_device(entry)
+    rated = getattr(device.identity, "nominal_output_power", None)
+    power = _field(device, "total_active_power")
+    return {
+        "state": _field(device, "work_state_raw"),
+        "power": None if power is None else int(power),
+        "rated_w": None if rated is None else int(rated),
+    }
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One device's table, and how an entry of its kind feeds it."""
+
+    #: The stores' and the issue's prefix, and the document key's.
+    key: str
+    table: documented.Table
+    needs: ledger.Needs
+    firmware_key: Callable[[Any], str]
+    checks: Callable[[SungrowConfigEntry], frozenset[str]]
+    device: Callable[[SungrowConfigEntry], Any]
+    #: The device as last polled, in the table's sample shape (`needs`).
+    polled: Callable[[SungrowConfigEntry], Mapping[str, Any]]
+
+    @property
+    def document_key(self) -> str:
+        """The diagnosis document's key for the folded runs."""
+        return f"{self.key}_capability_test"
+
+
+SG = Kind(
+    key="sg",
+    table=sg.TABLE,
+    needs=sg.NEEDS,
+    firmware_key=sg.firmware_key,
+    checks=_sg_checks,
+    device=_sg_device,
+    polled=_sg_polled,
+)
+
+IHOMEMANAGER = Kind(
+    key="ihomemanager",
+    table=ihm.TABLE,
+    needs=ihm.NEEDS,
+    firmware_key=ihm.firmware_key,
+    checks=_ihm_checks,
+    device=_ihm_device,
+    polled=_ihm_polled,
+)
+
+#: Each entry kind that has a table. A Logger has none yet (T121).
+KINDS: dict[str, Kind] = {KIND_STRING_INVERTER: SG, KIND_IHOMEMANAGER: IHOMEMANAGER}
+
+#: The SG's document key, which tests and older callers name.
+DOCUMENT_KEY = SG.document_key
+
+
+def kind_of(entry: SungrowConfigEntry) -> Kind | None:
+    """Return the table an entry's device has, or None."""
+    return KINDS.get(str(entry.data.get(CONF_KIND)))
+
+
+def _kind(entry: SungrowConfigEntry) -> Kind:
+    kind = kind_of(entry)
+    if kind is None:
+        raise ValueError(f"{entry.title} has no documented capability test")
+    return kind
+
+
+def _store(
+    hass: HomeAssistant, entry: SungrowConfigEntry, kind: Kind, what: str
+) -> Store[Any]:
+    return Store(
+        hass, STORE_VERSION, f"{DOMAIN}.{kind.key}_capability_{what}.{entry.entry_id}"
+    )
+
+
+def snapshot_store(
+    hass: HomeAssistant, entry: SungrowConfigEntry, kind: Kind | None = None
+) -> Store[Any]:
+    """Return this entry's snapshot store."""
+    return _store(hass, entry, kind or _kind(entry), "snapshot")
+
+
+def ledger_store(
+    hass: HomeAssistant, entry: SungrowConfigEntry, kind: Kind | None = None
+) -> Store[Any]:
+    """Return this entry's ledger store."""
+    return _store(hass, entry, kind or _kind(entry), "ledger")
 
 
 class DevicePort:
-    """The entry's own connection to its SG, as the engine's port."""
+    """The entry's own connection to its device, as the engine's port."""
 
     #: One connection, no second session: a readback is read twice.
     fresh = False
 
     def __init__(self, device: Any) -> None:
-        """Bind the SG the coordinators poll."""
+        """Bind the device the coordinators poll."""
         self._device = device
 
     async def read(self, space: str, address: int, count: int) -> list[int]:
@@ -94,22 +251,44 @@ class DevicePort:
 
 
 def consented(entry: SungrowConfigEntry) -> frozenset[str]:
-    """Return the checks the owner allows, from the entry's options."""
-    options = entry.options
-    allowed: set[str] = set()
-    if options.get(
-        CONF_CAPABILITY_TEST_SG_LIMITATION, DEFAULT_CAPABILITY_TEST_SG_LIMITATION
-    ):
-        allowed |= sg.LIMITATION_CHECKS
-    if options.get(
-        CONF_CAPABILITY_TEST_SG_START_STOP, DEFAULT_CAPABILITY_TEST_SG_START_STOP
-    ):
-        allowed |= sg.START_STOP_CHECKS
-    return frozenset(allowed)
+    """Return the checks this entry's run may do."""
+    return _kind(entry).checks(entry)
+
+
+def polled_sample(entry: SungrowConfigEntry) -> Mapping[str, Any]:
+    """Return the device as last polled, in its table's sample shape."""
+    return _kind(entry).polled(entry)
 
 
 def _device(entry: SungrowConfigEntry) -> Any:
-    return entry.runtime_data.inverter_coordinator.device
+    return _kind(entry).device(entry)
+
+
+def firmware_of(entry: SungrowConfigEntry) -> str:
+    """Return the firmware this entry's runs are kept for."""
+    return _kind(entry).firmware_key(_device(entry))
+
+
+def awaited(
+    entry: SungrowConfigEntry, runs: Sequence[Mapping[str, Any]]
+) -> list[tuple[str, str]]:
+    """Return (check, what it needs) for every check auto repeat waits on."""
+    kind = _kind(entry)
+    return ledger.awaited(runs, kind.needs, kind.checks(entry))
+
+
+def due(entry: SungrowConfigEntry, runs: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return the awaited checks the device's last poll says it can answer."""
+    kind = _kind(entry)
+    return ledger.due(runs, kind.needs, kind.checks(entry), polled_sample(entry))
+
+
+def left_changed(section: Mapping[str, Any] | None) -> bool:
+    """Whether the latest run in a document's section left settings changed."""
+    runs = (section or {}).get("runs") or []
+    return bool(runs) and bool(
+        runs[-1].get("not_restored") or runs[-1].get("code") == 5
+    )
 
 
 # -- the snapshot ---------------------------------------------------------------
@@ -128,8 +307,10 @@ async def async_leftover(
 async def async_put_back(
     hass: HomeAssistant, entry: SungrowConfigEntry, leftover: dict[str, Any]
 ) -> documented.Outcome:
-    """Put a leftover snapshot back on the SG, and return what came back."""
-    restorer = documented.DocumentedCapabilityTest(DevicePort(_device(entry)), sg.TABLE)
+    """Put a leftover snapshot back on the device, and return what came back."""
+    restorer = documented.DocumentedCapabilityTest(
+        DevicePort(_device(entry)), _kind(entry).table
+    )
     restorer.load_snapshot(leftover)
     return await restorer.async_restore()
 
@@ -160,10 +341,12 @@ async def async_check_leftover(hass: HomeAssistant, entry: SungrowConfigEntry) -
     """At setup: report a leftover in Repairs, and write nothing."""
     from .repairs import async_raise_documented
 
+    if kind_of(entry) is None:
+        return
     leftover = await async_leftover(hass, entry)
     if leftover is not None:
         _LOGGER.warning(
-            "%s: an SG capability test did not finish putting its settings back; "
+            "%s: a capability test did not finish putting its settings back; "
             "see Repairs",
             entry.title,
         )
@@ -209,13 +392,15 @@ async def async_section(
     hass: HomeAssistant, entry: SungrowConfigEntry
 ) -> dict[str, Any] | None:
     """Return the kept runs as the document's section, or None if there are none."""
-    runs = await async_ledger_runs(hass, entry, sg.firmware_key(_device(entry)))
+    runs = await async_ledger_runs(hass, entry, firmware_of(entry))
     return ledger.document(runs) if runs else None
 
 
 async def async_clear(hass: HomeAssistant, entry: SungrowConfigEntry) -> None:
-    """Forget the kept runs (the entry is being removed)."""
-    await ledger_store(hass, entry).async_remove()
+    """Forget the kept runs and any snapshot, of every kind (the entry is removed)."""
+    for kind in KINDS.values():
+        await ledger_store(hass, entry, kind).async_remove()
+        await snapshot_store(hass, entry, kind).async_remove()
 
 
 # -- the run ---------------------------------------------------------------------
@@ -230,20 +415,24 @@ async def async_run(
     hass: HomeAssistant,
     entry: SungrowConfigEntry,
     on_progress: Callable[[str], None] | None = None,
+    skip: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Run the SG's checks the owner allows, and return the document's section.
+    """Run the device's checks the owner allows, and return the document's section.
 
     Called inside the diagnosis's polling pause. A leftover is put back first;
     one that will not go back refuses the run, because a new snapshot would
-    record the test's values as the owner's.
+    record the test's values as the owner's. `skip` names checks kept runs
+    already established, which auto repeat and *skip completed tests* leave
+    out; nothing is left out of what the owner allows otherwise.
     """
     from .repairs import async_clear_documented, async_raise_documented
 
+    kind = _kind(entry)
     device = _device(entry)
-    firmware = sg.firmware_key(device)
+    kept_for = kind.firmware_key(device)
     port = DevicePort(device)
     store = snapshot_store(hass, entry)
-    options = documented.Options(leave=True, checks=consented(entry))
+    options = documented.Options(leave=True, checks=consented(entry), skip=skip)
 
     async def keep(snapshot: dict[str, Any]) -> None:
         # Awaited before the write it precedes: a snapshot that reaches the
@@ -254,7 +443,7 @@ async def async_run(
         leftover = await async_leftover(hass, entry)
         if leftover is not None:
             _LOGGER.warning(
-                "%s: an earlier SG capability test left settings changed; putting "
+                "%s: an earlier capability test left settings changed; putting "
                 "them back before this run",
                 entry.title,
             )
@@ -267,16 +456,17 @@ async def async_run(
                     back.restores,
                     {"guard": "an earlier run's settings are not back"},
                 )
-                return await _async_finish(hass, entry, firmware, outcome, options)
+                return await _async_finish(hass, entry, kept_for, outcome, options)
             await store.async_remove()
             async_clear_documented(hass, entry)
         test = documented.DocumentedCapabilityTest(
-            port, sg.TABLE, options, on_snapshot=keep, on_step=on_progress
+            port, kind.table, options, on_snapshot=keep, on_step=on_progress
         )
         _LOGGER.warning(
-            "%s: running the SG capability test (%s). It writes the documented "
+            "%s: running the %s capability test (%s). It writes the documented "
             "controls and puts each one back.",
             entry.title,
+            kind.table.device,
             ", ".join(sorted(options.checks)) or "nothing allowed: a dry run",
         )
         try:
@@ -288,7 +478,7 @@ async def async_run(
             raise
     if outcome.code == 5:
         _LOGGER.error(
-            "%s: the SG capability test could not put %s back; the snapshot is "
+            "%s: the capability test could not put %s back; the snapshot is "
             "kept and the next run restores it first",
             entry.title,
             ", ".join(row.control for row in outcome.not_restored) or "the start",
@@ -299,22 +489,22 @@ async def async_run(
     else:
         await store.async_remove()
         async_clear_documented(hass, entry)
-    return await _async_finish(hass, entry, firmware, outcome, options)
+    return await _async_finish(hass, entry, kept_for, outcome, options)
 
 
 async def _async_finish(
     hass: HomeAssistant,
     entry: SungrowConfigEntry,
-    firmware: str,
+    kept_for: str,
     outcome: documented.Outcome,
     options: documented.Options,
 ) -> dict[str, Any]:
     block = ledger.block(
         outcome,
         options,
-        device=sg.TABLE.device,
-        firmware=firmware,
+        device=_kind(entry).table.device,
+        firmware=kept_for,
         read_at=dt_util.utcnow().isoformat(timespec="seconds"),
     )
-    runs = await _async_ledger_add(hass, entry, firmware, block)
+    runs = await _async_ledger_add(hass, entry, kept_for, block)
     return ledger.document(runs)
