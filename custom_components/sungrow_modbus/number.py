@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 
-from modbus_connection import ModbusError
+from modbus_connection import ModbusError, ModbusExceptionError
 
 from homeassistant.components.number import NumberEntity
 from homeassistant.core import HomeAssistant
@@ -38,7 +38,11 @@ from .const import (
 from .coordinator import SungrowConfigEntry, SungrowWallboxCoordinator
 from .entity import SungrowEntity, SungrowNumberDescription, write_failed
 from .number_descriptions import NUMBER_DESCRIPTIONS
-from .write_owner import async_owner_wrote, refuse_while_test_writes
+from .write_owner import (
+    async_owner_wrote,
+    refuse_while_cluster_tested,
+    refuse_while_test_writes,
+)
 
 # One at a time, and not for the usual reason. A Sungrow accepts very few
 # simultaneous Modbus sessions, and everything on this endpoint is already
@@ -194,11 +198,11 @@ class SungrowNumber(SungrowEntity, NumberEntity):
 class SungrowExportLimitNumber(SungrowNumber):
     """The export power limit, written at this inverter's own scale.
 
-    Register 13074 reads in watts everywhere, but its write side depends on
-    the firmware: three houses multiply the word they are handed by ten, and
-    fwitten's master/slave pair stores it as handed. The library's field
-    divides every write by ten -- one constant, shared by every inverter in
-    Home Assistant -- which sets a tenth of what was asked on the second kind.
+    Register 13074 reads in watts everywhere, but its write side follows the
+    firmware: some multiply the word they are handed by ten, others store it
+    as handed (wiki: register-13074 has which). The library's field divides
+    every write by ten -- one constant, shared by every inverter in Home
+    Assistant -- which sets a tenth of what was asked on the second kind.
 
     So this entity asks. The first write runs `export_scale.async_probe`,
     whose one write changes nothing on either firmware, keeps the answer in
@@ -209,6 +213,9 @@ class SungrowExportLimitNumber(SungrowNumber):
         """Write the limit at the measured scale, probing for it first if need be."""
         # Before the probe too: its one write is a write.
         refuse_while_test_writes(self._runtime_data, self.entity_id)
+        refuse_while_cluster_tested(
+            self.hass, self.coordinator.config_entry, self.entity_id
+        )
         factor = await self._async_write_scale()
         word = export_scale.word_for(value, factor)
         try:
@@ -216,26 +223,46 @@ class SungrowExportLimitNumber(SungrowNumber):
                 export_scale.LIMIT.address, word
             )
         except ModbusError as err:
+            # A lost answer may have landed: the owner's all the same.
+            if not isinstance(err, ModbusExceptionError):
+                await self._async_owner_wrote(word)
             raise write_failed(self.entity_id, err) from err
+        await self._async_owner_wrote(word)
+        await self.async_refresh_after_write()
+
+    async def _async_owner_wrote(self, word: int) -> None:
+        """Record the limit as the owner's write (`write_owner`)."""
         await async_owner_wrote(
             self.hass,
             self.coordinator.config_entry,
             self.entity_description.component,
             [(export_scale.LIMIT.address, word)],
         )
-        await self.async_refresh_after_write()
 
     async def _async_write_scale(self) -> int:
         """Return this inverter's write factor, measuring it if it is not known.
 
-        A probe that cannot answer falls back to ten, the factor measured at
-        three houses of four, and is **not** stored, so the next write asks
+        A probe that cannot answer falls back to ten, the factor every B001
+        firmware measured, and is **not** stored, so the next write asks
         again. It cannot answer while feed-in limitation is off and the held
         limit caps something -- and then the register ignores the write
         anyway, so nothing is lost.
+
+        While either firmware string (2582, 13250) is unread, the write is
+        refused: a factor is kept with the firmware it was measured on, so
+        with one string unknown no stored factor can be trusted and no new
+        one can be stored -- and a guessed one would set a real house's
+        export limit a decade off.
         """
         entry = self.coordinator.config_entry
-        stored = self._stored_write_scale()
+        firmware = self.coordinator.device.firmware_strings
+        if None in firmware:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="firmware_not_read_yet",
+                translation_placeholders={"entity_id": self.entity_id},
+            )
+        stored = self._stored_write_scale(list(firmware))
         if stored is not None:
             return stored
         try:
@@ -243,9 +270,9 @@ class SungrowExportLimitNumber(SungrowNumber):
                 self.coordinator.device, lift_mode=True
             )
         except ModbusError as err:
-            # The reads that decide whether to write failed: nothing was
-            # written, and guessing a factor here would be guessing at a
-            # real house's export limit.
+            # The probe failed before it could answer: guessing a factor here
+            # would be guessing at a real house's export limit. It puts back
+            # what it lifted on its way out (`export_scale.async_probe`).
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="write_scale_unread",
@@ -280,7 +307,7 @@ class SungrowExportLimitNumber(SungrowNumber):
             data={
                 **entry.data,
                 CONF_EXPORT_WRITE_SCALE: result.write_units_per_count,
-                CONF_EXPORT_WRITE_SCALE_FIRMWARE: self.coordinator.device.firmware,
+                CONF_EXPORT_WRITE_SCALE_FIRMWARE: list(firmware),
                 CONF_EXPORT_WRITE_SCALE_PROBE: {
                     **export_scale.document(result),
                     "read_on": dt_util.now().date().isoformat(),
@@ -289,37 +316,29 @@ class SungrowExportLimitNumber(SungrowNumber):
         )
         return result.write_units_per_count
 
-    def _stored_write_scale(self) -> int | None:
-        """Return the stored factor, unless the firmware has changed since.
+    def _stored_write_scale(self, firmware: list[str | None]) -> int | None:
+        """Return the stored factor, unless either firmware string has changed.
 
         A factor measured on other firmware is discarded rather than trusted:
         the YAML package's users saw this register change behaviour across a
         firmware update (#763), and the probe that replaces it changes
-        nothing. One stored before the firmware was recorded is adopted for
-        the firmware running now -- the most likely one it was measured on,
-        and the alternative is re-probing every existing entry at once.
-        While the firmware string is unread, nothing can be compared, so the
-        stored factor stands.
+        nothing. Both strings count, because they move independently and the
+        times-ten behaviour follows 13250's. A factor stored without the
+        strings it was measured on is measured again as well.
         """
         entry = self.coordinator.config_entry
         stored = entry.data.get(CONF_EXPORT_WRITE_SCALE)
         if stored is None:
             return None
-        current = self.coordinator.device.firmware
         measured_on = entry.data.get(CONF_EXPORT_WRITE_SCALE_FIRMWARE)
-        if current is None or measured_on == current:
-            return int(stored)
-        if measured_on is None:
-            self.hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_EXPORT_WRITE_SCALE_FIRMWARE: current}
-            )
+        if measured_on == firmware:
             return int(stored)
         _LOGGER.info(
-            "Firmware of %s changed from %s to %s; measuring the export limit's "
-            "write scale again",
+            "Firmware of %s is %s, the export limit's write scale was measured "
+            "on %s; measuring it again",
             self.entity_id,
+            firmware,
             measured_on,
-            current,
         )
         data = {
             k: v

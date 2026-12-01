@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from modbus_connection import ModbusError
+from modbus_connection import ModbusError, ModbusExceptionError
 
 from homeassistant.components.binary_sensor import BinarySensorEntityDescription
 from homeassistant.components.button import ButtonEntityDescription
@@ -25,7 +25,12 @@ from .coordinator import (
     SungrowStringInverterCoordinator,
     SungrowSubDeviceCoordinator,
 )
-from .write_owner import async_owner_wrote, refuse_while_test_writes, written
+from .write_owner import (
+    async_owner_wrote,
+    refuse_while_cluster_tested,
+    refuse_while_test_writes,
+    written,
+)
 
 
 class EnglishEntityId(Entity):
@@ -122,22 +127,22 @@ class SungrowEntityDescription(EntityDescription):
     legacy_platform: str | None = None
     """Which platform registered it: `modbus`, `template` or `filter`."""
 
+    legacy_only: bool = False
+    """Create this only when the entry keeps the YAML package's entity ids.
+
+    These entities are a second copy of something the user already has -- a
+    `number` of the same name, a raw code whose decoded counterpart exists,
+    or the sign of another sensor -- and they are here because the YAML
+    package had them, not because anybody wants them. Legacy mode has to
+    create them or history keyed to `sensor.battery_max_soc` stops; modern
+    mode is the clean cut, and does not. `scripts/generate/tables/naming.py`
+    holds the list and the reasoning.
+    """
+
 
 @dataclass(frozen=True, kw_only=True)
 class SungrowSensorDescription(SungrowEntityDescription, SensorEntityDescription):
     """Describe a Sungrow sensor."""
-
-    legacy_only: bool = False
-    """Create this only when the entry keeps the YAML package's entity ids.
-
-    These sensors are a second copy of something the user already has -- a
-    `number` of the same name, or a raw code whose decoded counterpart
-    exists -- and they are here because the YAML package
-    had them, not because anybody wants them. Legacy mode has to create them
-    or history keyed to `sensor.battery_max_soc` stops; modern mode is the
-    clean cut, and does not. `scripts/generate/tables/naming.py` holds the list and the
-    reasoning.
-    """
 
     flags: bool = False
     """The field is one of Appendix 4's fault or alarm words.
@@ -387,9 +392,12 @@ class SungrowEntity(EnglishEntityId, CoordinatorEntity[SungrowDataUpdateCoordina
         to exist.
 
         Refused, before anything is sent, while a capability test holds this
-        entry's controls (`write_owner`).
+        entry's controls or another cluster member's (`write_owner`).
         """
         refuse_while_test_writes(self._runtime_data, self.entity_id)
+        refuse_while_cluster_tested(
+            self.hass, self.coordinator.config_entry, self.entity_id
+        )
         name = self.entity_description.component
         component = self.coordinator.device.component(name)
         done: list[tuple[str, float]] = []
@@ -399,7 +407,10 @@ class SungrowEntity(EnglishEntityId, CoordinatorEntity[SungrowDataUpdateCoordina
                 done.append((field, value))
         except ModbusError as err:
             # What went through is the owner's, even if the rest did not: a
-            # leftover snapshot must not write it back.
+            # leftover snapshot must not write it back. So is the write whose
+            # answer was lost, which may have landed; a refusal has not.
+            if not isinstance(err, ModbusExceptionError):
+                done.append(writes[len(done)])
             if done:
                 await async_owner_wrote(
                     self.hass,

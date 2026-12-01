@@ -107,12 +107,12 @@ rules:
     comment: doc/integration_help.md, "What people use it for".
   dynamic-devices:
     status: todo
-    comment: A battery or wallbox is looked for at setup; one added later appears after a reload.
+    comment: A battery or wallbox is looked for at setup, and one fitted later is found on request, by the button Look for new devices or a reload; never in the background, because each look costs sessions on an inverter that grants very few. The rule asks for automatic, so it stays todo.
   entity-category: done
   entity-device-class: done
   entity-disabled-by-default:
-    status: todo
-    comment: Only for entities the YAML package never had. A ported entity stays enabled, or its history and dashboards break (AGENTS.md, migration).
+    status: done
+    comment: Only raw diagnostics start disabled -- the SBR per-module cell voltages and the power flow bitmask. Everything else stays enabled, because disabling saves no Modbus reads (a block is read whatever is enabled). The default applies only to a registry entry created new, so a migrated entity keeps its state (tests/test_migration.py).
   entity-translations: done
   exception-translations: done
   icon-translations:

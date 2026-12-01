@@ -182,16 +182,16 @@
         "name": "Importing power (delayed)"
       },
       "negative_load_power": {
-        "name": "Negative load power"
+        "name": "Load power negative"
       },
       "negative_load_power_delay": {
-        "name": "Negative load power (delayed)"
+        "name": "Load power negative (delayed)"
       },
       "positive_load_power": {
-        "name": "Positive load power"
+        "name": "Load power positive"
       },
       "positive_load_power_delay": {
-        "name": "Positive load power (delayed)"
+        "name": "Load power positive (delayed)"
       },
       "pv_generating": {
         "name": "PV generating"
@@ -239,6 +239,9 @@
       },
       "diagnosis_stop": {
         "name": "Diagnosis: stop"
+      },
+      "look_for_new_devices": {
+        "name": "Look for new devices"
       }
     },
     "number": {
@@ -377,7 +380,7 @@
         "name": "Backup phase C voltage"
       },
       "battery_alarm": {
-        "name": "Battery alarm"
+        "name": "Active battery alarms"
       },
       "battery_capacity_high_precision": {
         "name": "Battery capacity high precision"
@@ -398,7 +401,7 @@
         "name": "Battery charging power"
       },
       "battery_charging_power_signed": {
-        "name": "Battery charging power signed"
+        "name": "Battery power (charging positive)"
       },
       "battery_charging_start_power": {
         "name": "Battery charging start power"
@@ -410,13 +413,13 @@
         "name": "Battery discharging power"
       },
       "battery_discharging_power_signed": {
-        "name": "Battery discharging power signed"
+        "name": "Battery power (discharging positive)"
       },
       "battery_discharging_start_power": {
         "name": "Battery discharging start power"
       },
       "battery_fault": {
-        "name": "Battery fault"
+        "name": "Active battery faults"
       },
       "battery_firmware_version": {
         "name": "Battery firmware version"
@@ -563,22 +566,22 @@
         "name": "BDC rated power"
       },
       "bdc_side_fault": {
-        "name": "BDC-side fault"
+        "name": "Active BDC-side faults"
       },
       "bdc_side_permanent_fault": {
-        "name": "BDC-side permanent fault"
+        "name": "Active BDC-side permanent faults"
       },
       "bms_alarm": {
-        "name": "BMS alarm"
+        "name": "Active BMS alarms"
       },
       "bms_alarm_2": {
-        "name": "BMS alarm 2"
+        "name": "Active BMS alarms 2"
       },
       "bms_fault_1": {
-        "name": "BMS fault 1"
+        "name": "Active BMS faults 1"
       },
       "bms_fault_2": {
-        "name": "BMS fault 2"
+        "name": "Active BMS faults 2"
       },
       "bms_max_charging_current": {
         "name": "BMS max charging current"
@@ -587,7 +590,7 @@
         "name": "BMS max discharging current"
       },
       "bms_protection": {
-        "name": "BMS protection"
+        "name": "Active BMS protections"
       },
       "capability_test_status": {
         "name": "Diagnosis: test summary"
@@ -604,7 +607,7 @@
         }
       },
       "corrected_load_power": {
-        "name": "Corrected load power"
+        "name": "Load power (corrected)"
       },
       "daily_battery_charge": {
         "name": "Daily battery charge energy"
@@ -640,7 +643,7 @@
         "name": "Daily PV generation & battery discharge"
       },
       "dc_side_fault": {
-        "name": "DC-side fault"
+        "name": "Active DC-side faults"
       },
       "diagnosis_finished": {
         "name": "Diagnosis: last finished"
@@ -865,7 +868,7 @@
         "name": "Feed-in limit mode code"
       },
       "export_power_raw": {
-        "name": "Export power signed"
+        "name": "Grid power (export positive)"
       },
       "feed_in_limitation_ratio": {
         "name": "Feed-in limit ratio"
@@ -874,7 +877,7 @@
         "name": "Grid frequency"
       },
       "grid_side_fault": {
-        "name": "Grid-side fault"
+        "name": "Active grid-side faults"
       },
       "ihm_battery_level": {
         "name": "Battery level"
@@ -1000,7 +1003,7 @@
         "name": "Import power"
       },
       "inverter_alarm": {
-        "name": "Device alarm"
+        "name": "Active alarms"
       },
       "inverter_firmware_version": {
         "name": "Firmware version"
@@ -1117,7 +1120,7 @@
         "name": "MPPT4 voltage"
       },
       "permanent_fault": {
-        "name": "Permanent fault"
+        "name": "Active permanent faults"
       },
       "phase_a_current": {
         "name": "Phase A current"
@@ -1150,7 +1153,7 @@
         "name": "Power factor"
       },
       "power_flow_status": {
-        "name": "Power flow code"
+        "name": "Power flow bitmask"
       },
       "pv_generation_cut_raw": {
         "name": "PV generation cut code"
@@ -1537,10 +1540,10 @@
         "name": "Firmware version part 4 (Sungrow battery)"
       },
       "system_fault_1": {
-        "name": "System fault 1"
+        "name": "Active system faults 1"
       },
       "system_fault_2": {
-        "name": "System fault 2"
+        "name": "Active system faults 2"
       },
       "total_active_power": {
         "name": "Total active power"
@@ -1838,6 +1841,7 @@
         "battery_bms": "{reported}, which is not a Sungrow SBR or SBH. Its BMS reports a maximum charge current that works out to about {suggestion} W at the pack's current voltage — which reads high at a high state of charge, so treat it as a starting point.",
         "battery_no_bms": "{reported}, and its BMS does not report a maximum charge current, so there is nothing to derive one from. Without a value here the integration falls back to {fallback} W, which is the YAML package's default rather than a recommendation.",
         "restore_some_refused": "some registers would not take the write. Check that nothing else is polling the inverter, then try again.",
+        "restore_not_seen_running": "every setting went back, but the inverter was not seen running again. Check it is running, then try again: the start is sent again.",
         "switch_renames": "**{count}** move, history and statistics with them:",
         "switch_joins": "**{count}** continue the YAML package's history under its ids; what was recorded under the current ids stays there:",
         "switch_archives": "**{count}** ids already hold older history, which is renamed aside first, not deleted:",
@@ -1920,6 +1924,17 @@
     "preview_release": {
       "title": "Sungrow Modbus is a preview",
       "description": "This integration is a preview release, for testers rather than for a system you depend on.\n\n**Entity names may still change.** A name supplies an entity id when the entity is first created, so a change does not move the ids you already have -- your history and dashboards are safe. What it does mean is that your ids can end up differing from somebody who installs later. Where that matters, a rename will ship with a migration that moves yours across and carries the history with it.\n\n**What is not in flux:** readings, units, and the migration from the YAML package. If you chose to keep the YAML package's entity ids, those are reproduced exactly and none of this touches them.\n\nPlease report anything that looks wrong -- that is what a preview is for."
+    },
+    "energy_sum_restart": {
+      "title": "The Energy dashboard shows a negative hour for {name}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Continue these energy sums",
+            "description": "The YAML package's last statistics are older than the short-term statistics Home Assistant keeps (ten days unless you changed that), so at the integration's first start Home Assistant started each of these counters' running sums again at 0. The Energy dashboard shows that hour as minus everything the counter had built up:\n\n{sensors}\n\nSubmitting shifts each of these series from that hour on by its jump, with Home Assistant's own statistics adjustment, so it continues where the YAML package left off. Your recorded readings are not changed, only the long-term sums. The energy produced during the gap stays in no hour, because nothing measured it.\n\nTake a backup first if you want to be able to go back. Nothing is changed until you submit."
+          }
+        }
+      }
     },
     "capability_test_unfinished": {
       "title": "A capability test on {name} did not finish",
@@ -2311,7 +2326,7 @@
       "message": "A diagnosis is already running on this inverter. Two at once would compete for one of its very few Modbus connections."
     },
     "not_on_string_inverter": {
-      "message": "{title} is a string inverter. This action writes to a hybrid inverter's registers, and nothing in this integration writes to a string inverter."
+      "message": "{title} is a string inverter. This action writes to a hybrid inverter's registers; a string inverter's own capability test is **Diagnosis: start** on its device page, in an extended mode."
     },
     "ev_charger_user_current_mode": {
       "message": "The user-defined current is taken only in the user-defined charge mode; the inverter refuses it in any other. Set {mode_entity} to User defined first."
@@ -2321,6 +2336,9 @@
     },
     "test_has_link": {
       "message": "{target} was not written: a capability test run by {by} has held the controls since {since}. It puts everything back when it ends, and the controls work again then. Where that device has Diagnosis: stop, it ends the run sooner."
+    },
+    "firmware_not_read_yet": {
+      "message": "Could not write {entity_id}: the firmware has not been read yet, try again in a moment"
     },
     "write_scale_unread": {
       "message": "Could not write {entity_id}: could not read the export limit's bounds to work out this inverter's write scale: {error}"
@@ -2336,6 +2354,9 @@
     },
     "identity_unread": {
       "message": "Could not read the identity of {title}: {error}"
+    },
+    "another_device_answers": {
+      "message": "A different device answers at the address of {title} ({answering}, not {expected}), so nothing was set up. Home Assistant tries again: the entry loads once its device answers here again, or once the entry has moved to the device's new address."
     },
     "no_serial": {
       "message": "{title} answered but reported no serial number, so its entities cannot be identified. Please open an issue with the model and firmware version."
@@ -2362,7 +2383,7 @@
       "message": "Error reading the {device}: {error}"
     },
     "not_on_wallbox": {
-      "message": "{title} is not an inverter. This action works on an inverter; a wallbox, iHomeManager or Logger entry has only its own diagnosis buttons, and nothing in this integration writes to one."
+      "message": "{title} is not an inverter. This action works on an inverter; a wallbox, iHomeManager or Logger entry has only its own diagnosis buttons, which run its own test."
     },
     "testimony_missing": {
       "message": "{title}: answer the diagnosis's questions before an extended test. An extended test writes settings and reads them back, and what it finds can only be understood together with the house it ran in — no register reports any of this. On Settings → Devices & services → Sungrow Modbus → Configure, under \"Contribute a capability diagnosis\", answer: \"How this inverter is connected\", \"Is a Modbus proxy in the path?\" and \"Is there another inverter here that is not a Sungrow?\". Each has an answer for every house — \"not sure\", \"I do not know\", \"no\" — so none of them asks you to guess. A read-only diagnosis runs without them."

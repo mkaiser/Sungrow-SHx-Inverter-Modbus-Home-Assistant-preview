@@ -43,6 +43,7 @@ from sungrow_modbus import (
 from sungrow_modbus.addresses import DIRECT_ONLY_PROBE
 from sungrow_modbus.battery import probe_units
 from sungrow_modbus.battery.device import SungrowBattery
+from sungrow_modbus.diagnosis_document import stand_in
 from sungrow_modbus.hybrid_inverter.capabilities import with_sungrow_battery
 from sungrow_modbus.string_inverter import TIER_COMPONENTS as STRING_INVERTER_TIERS
 from sungrow_modbus.wallbox import (
@@ -303,7 +304,32 @@ async def _async_read_identity(entry: SungrowConfigEntry, inverter: Inverter) ->
             translation_key="no_serial",
             translation_placeholders={"title": entry.title},
         )
+    _refuse_another_device(entry, serial)
     return serial
+
+
+def _refuse_another_device(entry: SungrowConfigEntry, serial: str) -> None:
+    """Raise `ConfigEntryNotReady` when the device answering is not this entry's.
+
+    An inverter's or a wallbox's entry has its device's serial as unique id.
+    A house whose DHCP swaps two inverters' addresses would otherwise have
+    entry A poll inverter B, create B's unique ids under A with A's legacy
+    slot, and collide with B's own entry; a wallbox entry would adopt another
+    wallbox the same way. Nothing is created, Home Assistant retries, and DHCP
+    discovery moving the entry to its device's new address recovers it. The
+    message names both devices by stand-in, never by serial.
+    """
+    if not entry.unique_id or serial == entry.unique_id:
+        return
+    raise ConfigEntryNotReady(
+        translation_domain=DOMAIN,
+        translation_key="another_device_answers",
+        translation_placeholders={
+            "title": entry.title,
+            "answering": stand_in(serial),
+            "expected": stand_in(entry.unique_id),
+        },
+    )
 
 
 async def _async_read_firmware(
@@ -526,6 +552,7 @@ async def _async_setup_wallbox(hass: HomeAssistant, entry: SungrowConfigEntry) -
                 "error": "the wallbox serial did not read",
             },
         )
+    _refuse_another_device(entry, coordinator.own_serial)
     entry.runtime_data = SungrowRuntimeData(
         {}, intervals=intervals, wallbox=coordinator
     )
@@ -775,6 +802,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> b
     _async_remove_retired_controls(hass, serial)
 
     await _async_take_over_legacy_ids(hass, entry, serial, capabilities, legacy_ids)
+    if legacy_ids and entry.data.get(CONF_MODE, MODE_DEVICES) == MODE_DEVICES:
+        # A long gap before the first start restarts each adopted counter's
+        # sum. Looked for and offered as a repair; never written by itself.
+        from .energy_sums import async_setup as async_watch_energy_sums
+
+        async_watch_energy_sums(hass, entry, serial)
 
     _async_preview_notice(hass)
 
@@ -979,7 +1012,7 @@ async def _async_check_capability_test(
         "%s: a capability test did not finish putting things back. %d register(s) "
         "may still hold its values%s. See Settings -> Repairs.",
         entry.title,
-        len(snapshot.values),
+        len(snapshot.narrowed().values),
         ", and the inverter may still be stopped"
         if snapshot.stopped_at is not None
         else "",
@@ -1344,7 +1377,11 @@ async def async_remove_config_entry_device(
             data={k: v for k, v in entry.data.items() if k != CONF_WIFI_MODULE},
         )
         return True
-    runtime = entry.runtime_data
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        # Not loaded -- the device is offline and setup is retrying -- so this
+        # setup has not said what it found; refuse rather than guess.
+        return False
     if runtime.is_device_only:
         # An iHomeManager or Logger entry has its own device, and nothing else.
         _prefix, info = runtime.device

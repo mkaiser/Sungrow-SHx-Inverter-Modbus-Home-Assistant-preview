@@ -182,16 +182,16 @@
         "name": "Netzbezug (verzögert)"
       },
       "negative_load_power": {
-        "name": "Negative Leistungsaufnahme Verbraucher"
+        "name": "Leistungsaufnahme Verbraucher negativ"
       },
       "negative_load_power_delay": {
-        "name": "Negative Leistungsaufnahme Verbraucher (verzögert)"
+        "name": "Leistungsaufnahme Verbraucher negativ (verzögert)"
       },
       "positive_load_power": {
-        "name": "Positive Leistungsaufnahme Verbraucher"
+        "name": "Leistungsaufnahme Verbraucher positiv"
       },
       "positive_load_power_delay": {
-        "name": "Positive Leistungsaufnahme Verbraucher (verzögert)"
+        "name": "Leistungsaufnahme Verbraucher positiv (verzögert)"
       },
       "pv_generating": {
         "name": "PV-Erzeugung"
@@ -239,6 +239,9 @@
       },
       "diagnosis_stop": {
         "name": "Diagnose: stoppen"
+      },
+      "look_for_new_devices": {
+        "name": "Nach neuen Geräten suchen"
       }
     },
     "number": {
@@ -377,7 +380,7 @@
         "name": "Backup Phase C Spannung"
       },
       "battery_alarm": {
-        "name": "Batteriealarm"
+        "name": "Aktive Batteriealarme"
       },
       "battery_capacity_high_precision": {
         "name": "Batteriekapazität (hohe Genauigkeit)"
@@ -398,7 +401,7 @@
         "name": "Batterie-Ladeleistung"
       },
       "battery_charging_power_signed": {
-        "name": "Batterie-Ladeleistung (mit Vorzeichen)"
+        "name": "Batterieleistung (Laden positiv)"
       },
       "battery_charging_start_power": {
         "name": "Batterie Ladestartleistung"
@@ -410,13 +413,13 @@
         "name": "Batterie-Entladeleistung"
       },
       "battery_discharging_power_signed": {
-        "name": "Batterie-Entladeleistung (mit Vorzeichen)"
+        "name": "Batterieleistung (Entladen positiv)"
       },
       "battery_discharging_start_power": {
         "name": "Batterie Entladestartleistung"
       },
       "battery_fault": {
-        "name": "Batteriefehler"
+        "name": "Aktive Batteriefehler"
       },
       "battery_firmware_version": {
         "name": "Batterie Firmware-Version"
@@ -563,22 +566,22 @@
         "name": "BDC-Nennleistung"
       },
       "bdc_side_fault": {
-        "name": "BDC-seitiger Fehler"
+        "name": "Aktive BDC-seitige Fehler"
       },
       "bdc_side_permanent_fault": {
-        "name": "BDC-seitiger permanenter Fehler"
+        "name": "Aktive BDC-seitige permanente Fehler"
       },
       "bms_alarm": {
-        "name": "BMS-Alarm"
+        "name": "Aktive BMS-Alarme"
       },
       "bms_alarm_2": {
-        "name": "BMS-Alarm 2"
+        "name": "Aktive BMS-Alarme 2"
       },
       "bms_fault_1": {
-        "name": "BMS-Fehler 1"
+        "name": "Aktive BMS-Fehler 1"
       },
       "bms_fault_2": {
-        "name": "BMS-Fehler 2"
+        "name": "Aktive BMS-Fehler 2"
       },
       "bms_max_charging_current": {
         "name": "BMS maximaler Ladestrom"
@@ -587,7 +590,7 @@
         "name": "BMS maximaler Entladestrom"
       },
       "bms_protection": {
-        "name": "BMS-Schutz"
+        "name": "Aktive BMS-Schutzfunktionen"
       },
       "capability_test_status": {
         "name": "Diagnose: Testübersicht"
@@ -604,7 +607,7 @@
         }
       },
       "corrected_load_power": {
-        "name": "Korrigierte Leistungsaufnahme Verbraucher"
+        "name": "Leistungsaufnahme Verbraucher (korrigiert)"
       },
       "daily_battery_charge": {
         "name": "Tägliche Batterie-Ladeenergie"
@@ -640,7 +643,7 @@
         "name": "Tägliche PV-Erzeugung und Batterieentladung"
       },
       "dc_side_fault": {
-        "name": "DC-seitiger Fehler"
+        "name": "Aktive DC-seitige Fehler"
       },
       "diagnosis_finished": {
         "name": "Diagnose: zuletzt beendet"
@@ -865,7 +868,7 @@
         "name": "Einspeiselimit-Modus Code"
       },
       "export_power_raw": {
-        "name": "Einspeiseleistung (mit Vorzeichen)"
+        "name": "Netzleistung (Einspeisung positiv)"
       },
       "feed_in_limitation_ratio": {
         "name": "Einspeiselimit prozentual"
@@ -874,7 +877,7 @@
         "name": "Netzfrequenz"
       },
       "grid_side_fault": {
-        "name": "Netzseitiger Fehler"
+        "name": "Aktive netzseitige Fehler"
       },
       "ihm_battery_level": {
         "name": "Batterie-Ladestand"
@@ -1000,7 +1003,7 @@
         "name": "Bezugsleistung"
       },
       "inverter_alarm": {
-        "name": "Gerätealarm"
+        "name": "Aktive Alarme"
       },
       "inverter_firmware_version": {
         "name": "Firmware-Version"
@@ -1117,7 +1120,7 @@
         "name": "MPPT4 Spannung"
       },
       "permanent_fault": {
-        "name": "Permanenter Fehler"
+        "name": "Aktive permanente Fehler"
       },
       "phase_a_current": {
         "name": "Phase A Strom"
@@ -1150,7 +1153,7 @@
         "name": "Leistungsfaktor"
       },
       "power_flow_status": {
-        "name": "Leistungsfluss Code"
+        "name": "Leistungsfluss-Bitmaske"
       },
       "pv_generation_cut_raw": {
         "name": "PV-Erzeugung abgeschaltet Code"
@@ -1537,10 +1540,10 @@
         "name": "Firmware-Version Teil 4 (Sungrow-Batterie)"
       },
       "system_fault_1": {
-        "name": "Systemfehler 1"
+        "name": "Aktive Systemfehler 1"
       },
       "system_fault_2": {
-        "name": "Systemfehler 2"
+        "name": "Aktive Systemfehler 2"
       },
       "total_active_power": {
         "name": "Gesamte Wirkleistung"
@@ -1838,6 +1841,7 @@
         "battery_bms": "{reported}, und das ist kein Sungrow SBR oder SBH. Sein BMS meldet einen maximalen Ladestrom, der bei der aktuellen Spannung des Akkus etwa {suggestion} W ergibt — bei hohem Ladestand ist das zu hoch, nimm es also als Ausgangspunkt.",
         "battery_no_bms": "{reported}, und sein BMS meldet keinen maximalen Ladestrom, es gibt also nichts, woraus sich einer ableiten ließe. Ohne einen Wert hier nimmt die Integration {fallback} W, den Standardwert des YAML-Pakets und keine Empfehlung.",
         "restore_some_refused": "einige Register haben den Schreibbefehl nicht angenommen. Prüfe, dass nichts anderes den Wechselrichter abfragt, und versuche es dann erneut.",
+        "restore_not_seen_running": "alle Einstellungen sind zurückgesetzt, aber der Wechselrichter wurde nicht wieder laufend gesehen. Prüfe, ob er läuft, und versuche es dann erneut: der Startbefehl wird erneut gesendet.",
         "switch_renames": "**{count}** ziehen um, Verlauf und Statistiken mit ihnen:",
         "switch_joins": "**{count}** führen den Verlauf des YAML-Pakets unter dessen IDs fort; was unter den aktuellen IDs aufgezeichnet wurde, bleibt dort:",
         "switch_archives": "**{count}** IDs enthalten bereits älteren Verlauf, der zuerst beiseite umbenannt wird, nicht gelöscht:",
@@ -1920,6 +1924,17 @@
     "preview_release": {
       "title": "Sungrow Modbus ist eine Vorschau",
       "description": "Diese Integration ist eine Vorschauversion, für Tester und nicht für ein System, auf das du dich verlässt.\n\n**Entitätsnamen können sich noch ändern.** Ein Name liefert eine Entitäts-ID, wenn die Entität erstmals angelegt wird, eine Änderung verschiebt also die vorhandenen IDs nicht – dein Verlauf und deine Dashboards sind sicher. Es bedeutet aber, dass deine IDs von denen eines später Installierenden abweichen können. Wo das eine Rolle spielt, kommt eine Umbenennung mit einer Migration, die deine IDs mitzieht und den Verlauf mitnimmt.\n\n**Was nicht im Fluss ist:** Messwerte, Einheiten und die Migration vom YAML-Paket. Wenn du dich für die Entitäts-IDs des YAML-Pakets entschieden hast, werden diese genau reproduziert, und nichts davon berührt sie.\n\nBitte melde alles, was falsch aussieht – dafür ist eine Vorschau da."
+    },
+    "energy_sum_restart": {
+      "title": "Das Energie-Dashboard zeigt eine negative Stunde für {name}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Diese Energiesummen fortsetzen",
+            "description": "Die letzten Statistiken des YAML-Pakets sind älter als die Kurzzeitstatistiken, die Home Assistant aufbewahrt (zehn Tage, sofern du das nicht geändert hast), daher hat Home Assistant beim ersten Start der Integration die laufenden Summen dieser Zähler wieder bei 0 begonnen. Das Energie-Dashboard zeigt diese Stunde als minus alles, was der Zähler bis dahin aufgebaut hatte:\n\n{sensors}\n\nAbsenden verschiebt jede dieser Reihen ab dieser Stunde um ihren Sprung, mit der Statistikanpassung von Home Assistant selbst, sodass sie dort weitergeht, wo das YAML-Paket aufgehört hat. Deine aufgezeichneten Messwerte bleiben unverändert, nur die Langzeitsummen ändern sich. Die während der Lücke erzeugte Energie steht in keiner Stunde, weil niemand sie gemessen hat.\n\nErstelle vorher eine Sicherung, wenn du zurückkehren können willst. Vor dem Absenden wird nichts geändert."
+          }
+        }
+      }
     },
     "capability_test_unfinished": {
       "title": "Ein Funktionstest an {name} wurde nicht abgeschlossen",
@@ -2311,7 +2326,7 @@
       "message": "Auf diesem Wechselrichter läuft bereits eine Diagnose. Zwei gleichzeitig würden um eine seiner sehr wenigen Modbus-Verbindungen konkurrieren."
     },
     "not_on_string_inverter": {
-      "message": "{title} ist ein String-Wechselrichter. Diese Aktion schreibt in die Register eines Hybrid-Wechselrichters, und nichts in dieser Integration schreibt in einen String-Wechselrichter."
+      "message": "{title} ist ein String-Wechselrichter. Diese Aktion schreibt in die Register eines Hybrid-Wechselrichters; den eigenen Funktionstest eines String-Wechselrichters startet **Diagnose: starten** auf seiner Geräteseite, in einem erweiterten Modus."
     },
     "ev_charger_user_current_mode": {
       "message": "Der benutzerdefinierte Ladestrom wird nur im Lademodus „Benutzerdefiniert“ übernommen; der Wechselrichter lehnt ihn in jedem anderen ab. Stellen Sie zuerst {mode_entity} auf „Benutzerdefiniert“."
@@ -2321,6 +2336,9 @@
     },
     "test_has_link": {
       "message": "{target} wurde nicht geschrieben: Ein Funktionstest von {by} belegt die Steuerung seit {since}. Er setzt am Ende alles zurück, danach funktioniert die Steuerung wieder. Wo dieses Gerät Diagnose: stoppen hat, beendet das den Lauf früher."
+    },
+    "firmware_not_read_yet": {
+      "message": "{entity_id} konnte nicht geschrieben werden: Die Firmware wurde noch nicht gelesen, versuche es gleich noch einmal"
     },
     "write_scale_unread": {
       "message": "{entity_id} konnte nicht geschrieben werden: Die Grenzen der Einspeisebegrenzung konnten nicht gelesen werden, um den Schreibfaktor dieses Wechselrichters zu ermitteln: {error}"
@@ -2336,6 +2354,9 @@
     },
     "identity_unread": {
       "message": "Die Identität von {title} konnte nicht gelesen werden: {error}"
+    },
+    "another_device_answers": {
+      "message": "An der Adresse von {title} antwortet ein anderes Gerät ({answering}, nicht {expected}), deshalb wurde nichts eingerichtet. Home Assistant versucht es erneut: Der Eintrag lädt, sobald sein Gerät hier wieder antwortet oder der Eintrag zur neuen Adresse des Geräts umgezogen ist."
     },
     "no_serial": {
       "message": "{title} hat geantwortet, aber keine Seriennummer gemeldet, daher können seine Entitäten nicht identifiziert werden. Bitte eröffne ein Issue mit Modell und Firmware-Version."
@@ -2362,7 +2383,7 @@
       "message": "Fehler beim Lesen von {device}: {error}"
     },
     "not_on_wallbox": {
-      "message": "{title} ist kein Wechselrichter. Diese Aktion arbeitet an einem Wechselrichter; ein Eintrag für eine Wallbox, einen iHomeManager oder einen Logger hat nur seine eigenen Diagnose-Schaltflächen, und nichts in dieser Integration schreibt in eines dieser Geräte."
+      "message": "{title} ist kein Wechselrichter. Diese Aktion arbeitet an einem Wechselrichter; ein Eintrag für eine Wallbox, einen iHomeManager oder einen Logger hat nur seine eigenen Diagnose-Schaltflächen, die seinen eigenen Test starten."
     },
     "testimony_missing": {
       "message": "{title}: Beantworte die Fragen der Diagnose, bevor ein erweiterter Test läuft. Ein erweiterter Test schreibt Einstellungen und liest sie zurück, und was er findet, lässt sich nur zusammen mit dem Haus verstehen, in dem er lief — kein Register meldet davon etwas. Unter Einstellungen → Geräte & Dienste → Sungrow Modbus → Konfigurieren, im Abschnitt „Eine Funktionsdiagnose beisteuern“, beantworte: „Wie dieser Wechselrichter angebunden ist“, „Befindet sich ein Modbus-Proxy im Pfad?“ und „Gibt es hier einen weiteren Wechselrichter, der kein Sungrow ist?“. Jede davon hat für jedes Haus eine Antwort — „nicht sicher“, „weiß ich nicht“, „nein“ — keine verlangt also zu raten. Eine rein lesende Diagnose läuft auch ohne sie."
