@@ -2,11 +2,11 @@
 
 > **A distribution copy. Do not open issues here.**
 
-This repository exists so that HACS can install a **preview** of the
-Sungrow Modbus integration. HACS reads a repository's default branch
-unless it finds a stable release, and the real repository's default
-branch is its long-standing YAML package — so HACS cannot install
-from there. This repository's default branch is the integration.
+This repository exists so that the Marketplace (HACS) can install a
+**preview** of the Sungrow Modbus integration. The Marketplace reads a
+repository's default branch unless it finds a stable release, and the
+real repository's default branch is its long-standing YAML package —
+so it cannot install from there. This repository's default branch is the integration.
 
 It follows the development branch of
 [mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant](https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant/tree/proper-ha-integration)
@@ -24,14 +24,19 @@ actually serve it.
 
 ## Install
 
-**HACS → three dots → Custom repositories**, this repository's URL,
-category **Integration**. Then download it, restart Home Assistant,
-and add **Sungrow Modbus (preview)** under Settings → Devices &
-services.
+It needs Home Assistant 2026.11 or later. This badge opens your own
+instance at this repository in the Marketplace:
+
+[![Open your Home Assistant instance and open the preview channel in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=mkaiser&repository=Sungrow-SHx-Inverter-Modbus-Home-Assistant-preview&category=integration)
+
+By hand: **Settings → Marketplace → Add from link**,
+`https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant-preview`, type **Integration**.
+Then download it, restart Home Assistant, and add **Sungrow Modbus
+(preview)** under Settings → Devices & services.
 
 ## Which code you are running
 
-HACS shows a **commit hash** rather than a version number, because
+The Marketplace shows a **commit hash** rather than a version number, because
 this repository publishes no releases of its own — and that hash is
 the one thing worth quoting in a bug report. It belongs to *this*
 repository; the matching commit message names the upstream commit it
@@ -62,6 +67,6 @@ The integration is meant to replace the YAML package. When it
 reaches the real repository's default branch, this one is archived —
 and at that point:
 
-**Remove this repository from HACS before installing from the real
-one.** Both provide the same integration at the same path, so
+**Remove this repository from the Marketplace before installing from
+the real one.** Both provide the same integration at the same path, so
 keeping both is a conflict rather than an upgrade.
