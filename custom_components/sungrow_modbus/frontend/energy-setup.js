@@ -12,13 +12,16 @@ const { DOCS, el, errorText, language, say } = await import(
 );
 
 // In the order of the Energy dashboard's own settings page.
-const FIELDS = ["import", "export", "grid_power", "solar", "solar_power", "charge", "discharge", "battery_power", "soc", "car"];
+const FIELDS = ["import", "export", "grid_power", "solar", "solar_power", "charge", "discharge", "battery_power", "soc", "capacity", "car"];
 // Expected of a new sensor: its statistics begin with the first full hour.
 const EARLY = new Set(["statistics_not_defined"]);
 
 const optional = (key, value) => (value ? { [key]: value } : {});
 
 // What `energy/save_prefs` takes; `doc/energy_dashboard.md` says why these.
+// The capacity is listed, never entered: the inverter reports its pack's size,
+// which need not be the usable capacity the dashboard asks for, so it is the
+// owner's to pick or type.
 export const energyPrefs = (e) => {
   const sources = [];
   if (e.import || e.export) {
