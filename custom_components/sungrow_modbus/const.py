@@ -23,6 +23,19 @@ ROLE_MASTER = "master"
 
 CONF_UNIT_ID = "unit_id"
 
+#: A Site entry's option: which inverters form the master/slave cluster it adds
+#: up (`cluster.py`), and the keys of its record. The section an inverter's
+#: options page asks in goes by the same name.
+CONF_CLUSTER = "cluster"
+CLUSTER_MASTER = "master"
+CLUSTER_SLAVES = "slaves"
+CLUSTER_ASKED = "asked"
+SECTION_CLUSTER = "cluster"
+
+#: An inverter's option: the serials listed when its owner was asked about a
+#: cluster and said that this one stands alone.
+CONF_CLUSTER_ASKED = "cluster_asked"
+
 #: The subnet a discovery sweep covers. Asked for, never assumed: every
 #: address probed is an ARP entry and a SYN on somebody's network.
 CONF_NETWORK = "network"
@@ -318,25 +331,13 @@ CONF_EXPORT_WRITE_SCALE_PROBE = "export_write_scale_probe"
 #: be able to say so without deleting the entry.
 CONF_EXTERNAL_SOURCES = "external_sources"
 
-#: Where that generation sits relative to the Sungrow's grid meter.
-#:
-#: Asked because the arithmetic differs and nothing can read the answer. See
-#: `external.py`: behind the same meter the foreign output offsets grid
-#: import and the load figure needs correcting; separately metered it never
-#: touches that meter and correcting would introduce the error.
-CONF_EXTERNAL_PLACEMENT = "external_placement"
-
-PLACEMENT_BEHIND_METER = "behind_meter"
-"""On the house side of the Sungrow's grid meter -- the common case."""
-
-PLACEMENT_SEPARATE = "separately_metered"
-"""Its own supply point, so none of it passes the Sungrow's meter."""
-
-#: The default, and the reason is that it is both the common wiring and the
-#: only one where anything is wrong today. Somebody who has gone to the
-#: trouble of naming their other inverter's power sensor is telling us their
-#: load figure looks wrong, which is the behind-the-meter symptom.
-DEFAULT_EXTERNAL_PLACEMENT = PLACEMENT_BEHIND_METER
+#: A Site's inverters that are neither master nor slave: a list of records,
+#: one per inverter, with the fields below.
+CONF_OTHERS = "other_inverters"
+OTHER_NAME = "name"
+OTHER_POWER = "power"
+OTHER_DAILY_ENERGY = "daily_energy"
+OTHER_TOTAL_ENERGY = "total_energy"
 
 #: The testimony a diagnosis needs and no register can answer.
 #:
@@ -430,6 +431,10 @@ KIND_IHOMEMANAGER = "ihomemanager"
 
 KIND_LOGGER = "logger"
 """A Sungrow Logger at unit 247: a diagnosis and nothing measured."""
+
+KIND_SITE = "site"
+"""A master and its slaves added up (`site.py`): no device and no connection
+of its own, only the other entries' readings."""
 
 #: Every kind whose entry is only a diagnosis, found at unit 247.
 UNIT_247_KINDS = (KIND_IHOMEMANAGER, KIND_LOGGER)

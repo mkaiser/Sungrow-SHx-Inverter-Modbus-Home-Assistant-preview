@@ -8,24 +8,28 @@
       "connection_unchanged": "That is the connection this entry already uses. Nothing was changed.",
       "not_identified": "The device at {host} did not answer as a Sungrow device over Modbus. A Sungrow accepts very few Modbus connections: if another integration, a second Home Assistant or the YAML package is still polling it, stop that and try again, or use **Add integration → Search my network**.",
       "not_supported": "This announcement does not name a Sungrow device that can be set up from it. A WiNet-S naming no inverter behind it has nothing to add.",
-      "unit_247_entry": "This entry shows an iHomeManager's readings and its diagnosis, or a Sungrow Logger's diagnosis, and has no settings. If the device moves to another address or port, search your network again and add it there.",
       "wallbox_entry": "This is a wallbox read at its own address, and its address is not changed here: to follow it to a new address, search your network again and pick it; the entry finds it by its serial. Its capability test and diagnosis settings are under **Configure**.",
       "wifi_module_linked": "The WiFi module is now shown on **{title}**'s device page, with a link to its web page.",
       "wifi_module_no_inverter": "A RAK WiFi module is on your network at {host}, but no Sungrow inverter is set up yet to link it to. Set up the inverter first; the module is offered again when Home Assistant next sees it.",
-      "wrong_device": "That address answers as a different inverter ({model}), not the one behind “{title}”. Nothing was changed. Each inverter keeps its own entry; to add that one, use Add integration."
+      "wrong_device": "That address answers as a different inverter ({model}), not the one behind “{title}”. Nothing was changed. Each inverter keeps its own entry; to add that one, use Add integration.",
+      "site_entry": "A *Site* has no connection of its own: it adds up the inverters beside it. Which ones is under **Configure**."
     },
     "error": {
       "cannot_connect": "Failed to connect: {error}",
       "no_serial_number": "The device answered but reported no serial number.",
       "unrecognized_inverter": "The device answered with an unknown model code ({code}). Please open an issue with this code so the model can be added.",
-      "legacy_package_still_loaded": "The YAML package is still running, so its entities still hold their IDs. Remove `modbus_sungrow.yaml` from your configuration — or comment out the line that includes it — then restart Home Assistant and try again. Or choose Start fresh.",
+      "legacy_package_still_loaded": "The legacy YAML package is still running, so its entities still hold their IDs. Remove `modbus_sungrow.yaml` from your configuration — or comment out the line that includes it — then restart Home Assistant and try again. Or choose Start fresh.",
       "network_too_large": "That range holds {hosts} addresses, more than the limit of {limit}. Sweeping it would take minutes and flood the network. Narrow it to the subnet the inverter is on, usually a /24.",
-      "invalid_network": "Not a network range: {error}"
+      "invalid_network": "Not a network range: {error}",
+      "cluster_no_master": "Slaves are picked but no master. Pick the inverter the grid meter is wired to, or empty both fields.",
+      "cluster_no_slave": "A master is picked but no slave. Pick every inverter that follows it, or empty both fields.",
+      "cluster_master_is_slave": "One inverter is picked as master and as slave. It can only be one of them.",
+      "unit_247_not_there": "No device of this entry's kind answered there, so nothing was changed. An iHomeManager takes one connection per port: if another program holds this one, try another of its ports (502, 503 or 504)."
     },
     "step": {
       "entity_ids": {
         "title": "Existing entities found",
-        "description": "Home Assistant found **{count} entities** from the `modbus_sungrow.yaml` package, such as `{example}`. Your recorder history, your statistics and every dashboard card are stored against those entity IDs.\n\n{status}\n\n**Migrate my existing entities** takes those IDs over. History and statistics carry on uninterrupted and your dashboards keep working unchanged. Nothing is copied and nothing is deleted.\n\n**Start fresh** gives this inverter its own IDs, such as `sensor.sh10rt_total_pv_input_power`. Your old history stays where it is, under the old IDs, and your dashboards keep pointing at it.\n\nEither way the entities are identical in every other respect.",
+        "description": "Home Assistant found **{count} entities** from the legacy YAML package `modbus_sungrow.yaml`, such as `{example}`. Your recorder history, your statistics and every dashboard card are stored against those entity IDs.\n\n{status}\n\n**Start fresh** gives this inverter its own IDs, such as `{new_example}`. Where the inverter has an area, Home Assistant puts the area's name in front. Your old history stays where it is, under the old IDs, and your dashboards keep pointing at it.\n\n**Migrate my existing entities** takes those IDs over. History and statistics carry on uninterrupted and your dashboards keep working unchanged. Nothing is copied and nothing is deleted.\n\nEither way the entities are identical in every other respect.\n\nBefore the last page the inverter is read once in full. That can take half a minute, and this window shows no progress meanwhile.",
         "data": {
           "entity_ids": "Entity IDs"
         },
@@ -46,8 +50,8 @@
         }
       },
       "manual": {
-        "title": "The inverter's address",
-        "description": "The inverter's IP address, and the Modbus TCP port and device address it answers on. The defaults are right for almost every installation: port 502, device address 1.\n\nIf the inverter is behind a WiNet-S dongle, this is the dongle's address rather than the inverter's own. Give the address a reservation in your router first. If it moves anyway, **Reconfigure** on the entry points it at the new one.{error}",
+        "title": "The device's address",
+        "description": "The inverter's IP address, and the Modbus TCP port and device address it answers on. The defaults are right for almost every installation: port 502, device address 1.\n\nAn iHomeManager or a Sungrow Logger is added here too, at its own address and port; leave the device address as it is.\n\nIf the inverter is behind a WiNet-S dongle, this is the dongle's address rather than the inverter's own. Give the address a reservation in your router first. If it moves anyway, **Reconfigure** on the entry points it at the new one.{error}",
         "data": {
           "host": "IP address or hostname",
           "port": "Port",
@@ -55,23 +59,35 @@
         },
         "data_description": {
           "host": "As your router lists it.",
-          "port": "502 unless somebody changed it. A Sungrow Logger uses 503.",
+          "port": "502 unless somebody changed it. A Sungrow Logger uses 503. An iHomeManager answers on 502, 503 or 504, with one connection per port.",
           "unit_id": "1 for a single inverter. A second inverter in a master/slave cluster answers on 2, and its own address is the one to give here."
+        }
+      },
+      "cluster": {
+        "title": "Do these inverters work together?",
+        "description": "{count} inverters are known here. Inverters joined by Sungrow's own communication cable work as one system: the **master** has the grid meter, and the **slaves** follow it. Name them, and a *Site* appears beside them that adds them up: PV, house load and consumption of the whole house. On its own, the master's house load leaves out what the slaves make.\n\nAn inverter in neither field stands alone. Leave both empty if none of them work together.\n\nWhat is filled in was measured: a slave's device address is not 1. A WiNet-S hides that address, so there may be nothing filled in. You are asked once; **Configure** on the *Site* changes it later.",
+        "data": {
+          "master": "Master",
+          "slaves": "Slaves"
+        },
+        "data_description": {
+          "master": "The inverter the grid meter is wired to.",
+          "slaves": "Every inverter that follows this master."
         }
       },
       "name": {
         "title": "What should this inverter be called?",
-        "description": "You have **{count}** inverters, and both would otherwise be called “{model}” — Home Assistant would add `_2` to whichever you set up second, which records the order you clicked in and nothing else.\n\nThis name becomes part of every entity id for this inverter, for example `{example}`. That is what your history and dashboards are keyed to, so it is worth a moment now: renaming later changes the label but leaves the ids already created exactly where they are.\n\nSomething about where it is works best — `Roof`, `Garage`, `Barn`. The suggestion is the most the inverter itself can tell us.",
+        "description": "Home Assistant knows **{count}** inverters here, so each needs a name of its own. Where it is works well: *Roof*, *Garage*, *Barn*.\n\nThe name starts every entity ID, such as `{example}`. Changing it later changes what you see, not the IDs. Home Assistant shows the name once more on its last page, where it can stay as it is.\n\nBefore the last page the inverter is read once in full. That can take half a minute, and this window shows no progress meanwhile.",
         "data": {
           "name": "Name"
         },
         "data_description": {
-          "name": "Suggested: {suggestion}. Change it to whatever you will recognise."
+          "name": "Suggested from what the inverter reports."
         }
       },
       "nothing_found": {
-        "title": "No inverter found",
-        "description": "Nothing on **{scanned}** identified itself as a Sungrow inverter. {candidates} device(s) had the port open but did not answer as one — an open Modbus port on its own is not enough.\n\nWorth checking:\n- the inverter is on **this** network — if Home Assistant is in a container or a VM, it may be on a different one from your inverter;\n- nothing else is holding the inverter's Modbus connection. A Sungrow accepts very few at once, so another integration, a second Home Assistant, or the old YAML package still polling will block it;\n- the port is right — 502 for a direct connection, something else through a Modbus TCP bridge.\n\nYou can search a different range, type the address in yourself, or go back to the beginning.",
+        "title": "No Sungrow device found",
+        "description": "Searched: **{scanned}**. {answered}\n\n**Is your inverter in that range?** Its address is in your router's list of devices or in the iSolarCloud app. If it starts with other numbers, search that range.\n\nIf the range is right:\n- something else may be holding the inverter's Modbus connection. It accepts very few at once: stop the YAML package, another integration or a second Home Assistant that polls it, and search again;\n- the inverter may answer on an unusual port, for example through a Modbus proxy. Then enter the address yourself.",
         "menu_options": {
           "search": "Search a different range",
           "manual": "Enter the address myself",
@@ -80,19 +96,19 @@
       },
       "pick": {
         "title": "Devices found",
-        "description": "{summary}\n\n**Pick the first device you want to add to Home Assistant.** The others then wait for you on **Settings → Devices & services**, as *Discovered* cards: one click each, and no second search. If none of these is the device you meant, choose the last option and type its address yourself.{note}",
+        "description": "{summary}\n\n**Pick the one to add first.** The others then wait under **Settings → Devices & services** as *Discovered*; no second search is needed.{note}",
         "data": {
           "host": "Device"
         }
       },
       "search": {
         "title": "Search my network",
-        "description": "Home Assistant will try every address in this range on the Modbus port, then ask whatever answers what it is — an open port alone is not enough to call something an inverter.\n\n{detected}\n\nA `/24` takes about a second; anything much larger is rejected, because every address probed is real traffic on your network.",
+        "description": "Home Assistant tries every address in this range and asks whatever answers what it is. Only Sungrow devices are listed.\n\n{detected}\n\nA `/24` (254 addresses) takes one to two minutes. Much larger ranges are refused.",
         "data": {
           "network": "Network range"
         },
         "data_description": {
-          "network": "In CIDR notation, for example 192.168.1.0/24."
+          "network": "The range the inverter is in, for example 192.168.178.0/24 (FRITZ!Box) or 192.168.1.0/24. Take the inverter's or the router's address, replace the last number with 0 and add /24."
         }
       },
       "reconfigure": {
@@ -119,7 +135,7 @@
       },
       "offered_confirm": {
         "title": "Found by your search",
-        "description": "Your network search also found **{label}**.\n\nSubmit to set it up the way the search's list would have. Nothing is read from it until you do. If the YAML package or another integration is still polling it, stop that first."
+        "description": "Your search found this device too:\n\n**{label}**\n\nIt is read only once you go on. If the YAML package or another integration is still polling it, stop that first."
       },
       "dhcp_confirm": {
         "title": "Sungrow device found",
@@ -131,13 +147,30 @@
         "data": {
           "inverter": "Inverter it is plugged into"
         }
+      },
+      "reconfigure_unit_247": {
+        "title": "Change the connection",
+        "description": "**{title}** is read at **{host}**, port **{port}**. Give the **same** device's new address or port.\n\nThe device reports no serial number, so only its kind is checked there, not that it is the same one. Entity IDs, history and settings stay as they are.",
+        "data": {
+          "host": "IP address or hostname",
+          "port": "Port"
+        },
+        "data_description": {
+          "host": "As your router lists it.",
+          "port": "An iHomeManager answers on 502, 503 or 504; a Sungrow Logger on 502 to 505, or on 516."
+        }
       }
     },
     "progress": {
       "searching": "Searching {network}.\n\n{stage}\n\nPorts 502, 503, 504, 505 and 516 are all tried, so you do not have to know which one your equipment uses. This can take several minutes, depending on how many devices (Sungrow and others) have to be tested."
     },
     "create_entry": {
-      "default": "**You are set up.** The inverter's entities appear on its device page as their first readings arrive.\n\n**A dashboard is ready for you**: **Settings → Dashboards → Add dashboard**, then *Sungrow Modbus* under *Community dashboards* ([the guide]({dashboard_url})).\n\nFor Home Assistant's Energy dashboard, its **Energy** view lists the sensors to pick and can add them for you; [the Energy dashboard guide]({energy_dashboard_url}) has them too. Several energy sensors have names that look right and are not.\n\n**If you can spare a few minutes, send a reading.** Which registers a model answers is measured here rather than looked up — Sungrow's own specification has been wrong in both directions — and today that evidence comes from the houses that have sent one. On the device page, under *Diagnostic*: leave **Diagnosis: mode** on *Read-only* and press **Diagnosis: start**. It reads and never writes. A notification tells you when it has finished; **Download diagnostics** on the same page is then the file to send to [the diagnosis issue]({diagnosis_issue_url}), with your serial number replaced by a stand-in. **Configure** holds a few questions no register can answer — how this inverter is connected, which battery it has — and filling those in first makes the reading worth more."
+      "default": "{waiting}**This inverter is set up.** Its entities are on its device page.\n\n- **Dashboard**: **Settings → Dashboards → Add dashboard**, then *Sungrow Modbus* under *Community dashboards* ([guide]({dashboard_url})).\n- **Energy dashboard**: several sensors have names that look right and are not; [the guide]({energy_dashboard_url}) says which to pick.\n- **Help this project**: a reading from your inverter improves the support for it. It takes a few minutes and changes nothing. Answer the questions under **Configure** first, then press **Diagnosis: start** on the device page. When a notification says it is done, send the file from **Download diagnostics** to [the diagnosis issue]({diagnosis_issue_url}). Your serial number is replaced in it."
+    }
+  },
+  "device": {
+    "site": {
+      "name": "Site"
     }
   },
   "entity": {
@@ -910,13 +943,22 @@
         "name": "Battery power range"
       },
       "ihm_charge_command": {
-        "name": "Battery command"
+        "name": "Battery command",
+        "state": {
+          "charge": "Charge",
+          "discharge": "Discharge",
+          "stop": "Stop"
+        }
       },
       "ihm_charge_power": {
         "name": "Battery command power"
       },
       "ihm_charger_enabled": {
-        "name": "Charger enabled"
+        "name": "Charger enabled",
+        "state": {
+          "on": "On",
+          "off": "Off"
+        }
       },
       "ihm_charger_phase_a_power": {
         "name": "Charger phase A power"
@@ -931,7 +973,13 @@
         "name": "Charger power"
       },
       "ihm_charger_status": {
-        "name": "Charger status"
+        "name": "Charger status",
+        "state": {
+          "idle": "Idle",
+          "standby": "Standby",
+          "charging": "Charging",
+          "charging_completed": "Charging completed"
+        }
       },
       "ihm_connected_devices": {
         "name": "Connected devices"
@@ -940,10 +988,21 @@
         "name": "Devices in fault"
       },
       "ihm_ems_mode": {
-        "name": "EMS mode"
+        "name": "EMS mode",
+        "state": {
+          "ai": "AI",
+          "self_consumption": "Self-consumption",
+          "time_plan": "Time plan",
+          "vpp": "VPP",
+          "compulsory": "Compulsory"
+        }
       },
       "ihm_feed_in_limitation": {
-        "name": "Feed-in limitation"
+        "name": "Feed-in limitation",
+        "state": {
+          "on": "On",
+          "off": "Off"
+        }
       },
       "ihm_feed_in_limitation_ratio": {
         "name": "Feed-in limitation ratio"
@@ -952,7 +1011,11 @@
         "name": "Grid power"
       },
       "ihm_grid_draw_permitted": {
-        "name": "Grid charging permitted"
+        "name": "Grid charging permitted",
+        "state": {
+          "on": "On",
+          "off": "Off"
+        }
       },
       "ihm_grid_export_energy": {
         "name": "Exported energy"
@@ -1489,7 +1552,11 @@
         "name": "Power factor"
       },
       "sg_power_limitation": {
-        "name": "Power limit active"
+        "name": "Power limit active",
+        "state": {
+          "on": "On",
+          "off": "Off"
+        }
       },
       "sg_power_limitation_setting": {
         "name": "Power limit"
@@ -1522,10 +1589,55 @@
         "name": "Total running time"
       },
       "sg_work_state": {
-        "name": "Running state"
+        "name": "Running state",
+        "state": {
+          "run": "Run",
+          "stop": "Stop",
+          "key_stop": "Key stop",
+          "emergency_stop": "Emergency stop",
+          "standby": "Standby",
+          "initial_standby": "Initial standby",
+          "starting": "Starting",
+          "alarm_run": "Alarm run",
+          "derating_run": "Derating run",
+          "dispatch_run": "Dispatch run",
+          "fault": "Fault",
+          "communicate_fault": "Communicate fault",
+          "uninitialized": "Uninitialized"
+        }
+      },
+      "site_ac_output_power": {
+        "name": "AC output power"
+      },
+      "site_battery_power": {
+        "name": "Battery power"
+      },
+      "site_daily_consumed_energy": {
+        "name": "Daily consumed energy"
+      },
+      "site_daily_pv_generation": {
+        "name": "Daily PV generation"
       },
       "site_import_power_limit": {
         "name": "Grid import limit"
+      },
+      "site_inverters_counted": {
+        "name": "Inverters counted"
+      },
+      "site_load_power": {
+        "name": "Load power"
+      },
+      "site_pv_power": {
+        "name": "PV power"
+      },
+      "site_self_consumption_of_today": {
+        "name": "Self-consumption of today"
+      },
+      "site_total_consumed_energy": {
+        "name": "Total consumed energy"
+      },
+      "site_total_pv_generation": {
+        "name": "Total PV generation"
       },
       "sungrow_arm_software": {
         "name": "ARM software version"
@@ -1543,7 +1655,35 @@
         "name": "Serial number"
       },
       "sungrow_inverter_state": {
-        "name": "Running state"
+        "name": "Running state",
+        "state": {
+          "running": "Running",
+          "stop": "Stop",
+          "key_stop": "Key stop",
+          "emergency_stop": "Emergency Stop",
+          "standby": "Standby",
+          "initial_standby": "Initial standby",
+          "microgrid_operation": "Microgrid Operation",
+          "starting": "Starting",
+          "off_grid_charge": "Off-grid Charge",
+          "derating_running": "Derating Running",
+          "fault": "Fault",
+          "update_failed": "Update Failed",
+          "running_in_maintain_mode": "Running in maintain mode",
+          "running_in_compulsory_forced_mode": "Running in compulsory (forced) mode",
+          "running_off_grid": "Running (off-grid)",
+          "uninitialized": "Uninitialized",
+          "afci_self_test_shutdown": "AFCI self-test shutdown",
+          "intelligent_station_building_status": "Intelligent Station Building Status",
+          "safe_mode": "Safe Mode",
+          "open_loop": "Open loop",
+          "communicate_fault": "Communicate fault",
+          "restarting": "Restarting",
+          "running_in_external_ems_mode": "Running in External EMS mode",
+          "emergency_charging_operation": "Emergency Charging Operation",
+          "dispatch_running": "Dispatch Running",
+          "warn_running": "Warn Running"
+        }
       },
       "sungrow_protocol_version": {
         "name": "Protocol version"
@@ -1615,7 +1755,18 @@
         "name": "Charging power"
       },
       "wallbox_charging_status": {
-        "name": "Charging status"
+        "name": "Charging status",
+        "state": {
+          "idle": "Idle",
+          "standby": "Standby",
+          "charging": "Charging",
+          "suspended_by_the_charge_point": "Suspended by the charge point",
+          "suspended_by_the_vehicle": "Suspended by the vehicle",
+          "completed": "Completed",
+          "reserved": "Reserved",
+          "disabled": "Disabled",
+          "fault": "Fault"
+        }
       },
       "wallbox_control_pilot_voltage": {
         "name": "Control pilot voltage"
@@ -1657,7 +1808,11 @@
         "name": "Phase C voltage"
       },
       "wallbox_phase_mode": {
-        "name": "Phase mode"
+        "name": "Phase mode",
+        "state": {
+          "three_phase": "Three phase",
+          "single_phase": "Single phase"
+        }
       },
       "wallbox_power_limit": {
         "name": "Power limit"
@@ -1669,7 +1824,12 @@
         "name": "Session energy"
       },
       "wallbox_start_mode": {
-        "name": "Start mode"
+        "name": "Start mode",
+        "state": {
+          "stopped": "Stopped",
+          "start_with_ems": "Start with EMS",
+          "start_by_swiping": "Start by swiping"
+        }
       },
       "weekday_discharge_window_1": {
         "name": "Weekday discharge window 1"
@@ -1773,20 +1933,14 @@
   "selector": {
     "entity_ids": {
       "options": {
-        "migrate": "Migrate my existing entities — keep their history",
-        "new": "Start fresh / create new entities"
+        "new": "Start fresh (recommended)",
+        "migrate": "Migrate my existing entities — keep their history"
       }
     },
     "audience": {
       "options": {
         "admins": "Administrators only",
         "users": "Any user who can control this device"
-      }
-    },
-    "external_placement": {
-      "options": {
-        "behind_meter": "Behind the same grid meter — it reduces what the house imports",
-        "separately_metered": "On its own supply — none of it passes this inverter's meter"
       }
     },
     "diagnosis_transport": {
@@ -1820,22 +1974,22 @@
     },
     "flow_text": {
       "options": {
-        "package_loaded": "⚠️ **The YAML package is still running.** {live} of its entities are live on this instance right now and are holding their entity IDs, so migrating cannot work yet.\n\nTo migrate: remove `modbus_sungrow.yaml` from your configuration — or comment out the line that includes it — then **restart Home Assistant** and add this integration again. Until then only starting fresh will work.",
-        "package_not_loaded": "✅ **The YAML package is not running**, so its entity IDs are free to take over. Both answers below will work.",
+        "package_loaded": "⚠️ **The legacy YAML package is still running.** {live} of its entities are live on this instance right now and are holding their entity IDs, so migrating cannot work yet.\n\nTo migrate: remove `modbus_sungrow.yaml` from your configuration — or comment out the line that includes it — then **restart Home Assistant** and add this integration again. Until then only starting fresh will work.",
+        "package_not_loaded": "✅ **The legacy YAML package is not running**, so its entity IDs are free to take over. Both answers below will work.",
         "switch_blocked": "⚠️ **The YAML package is still running.** {live} of its entities are live and hold the ids these would move to. Remove `modbus_sungrow.yaml` from your configuration, restart Home Assistant, and come back here.",
         "proxy_left": "**This moves off a Modbus proxy.** The current address is Home Assistant's own, so the inverter is reached today through a proxy that shares its single Modbus port: everything that polls the inverter goes through one connection, and nothing has to wait for a session. The new address is the inverter itself. After the move this entry opens its own connection, and anything else still polling the inverter — the YAML package, evcc, another integration — competes with it for the few sessions a Sungrow grants.",
         "wallbox_lost": "**The wallbox goes quiet.** It is read through the WiNet-S today, and the inverter's own LAN port does not reach it. If the wallbox has a network connection of its own, add it as an entry of its own: **Add integration**, then **Search my network**.",
-        "search_prefilled": "The range below is the network Home Assistant is on, which on a home network is almost always the right one.",
-        "search_not_detected": "**Home Assistant could not work out which network to search.** It is running in a container that can see only its own virtual network, so there is nothing here to detect your inverter's range from -- your inverter is still reachable, it just cannot be guessed at. Type the range your inverter is on, for example `192.168.1.0/24`; if you do not know it, the address of any computer on the same network gives it to you -- replace the last number with 0 and add `/24`.",
-        "search_same_dongle": "**Two of these are one inverter behind one WiNet-S** — its network socket and its WiFi, which have separate addresses. Modbus cannot say which is which: nothing in the protocol reports it.\n\nIt makes no difference which you pick. Both go through the same dongle to the same inverter, and both answer identically — measured on a dongle read on both of its addresses, where every register matched. If you want to know anyway, your router's client list shows them as two devices with different MAC addresses, and the WiNet-S web interface names the one it is using.",
+        "search_prefilled": "Filled in is the network **Home Assistant** is in. If your inverters are in another one, such as a second router's, a guest or device network or the far end of a VPN, type that range instead.",
+        "search_not_detected": "**Home Assistant cannot tell which network to search**: it runs in a container that sees only its own virtual network. The inverter can still be reached; type the range it is in.",
+        "search_same_dongle": "Two rows here are one WiNet-S, by its network cable and by its WiFi. Either works the same.",
         "search_wallbox_own_entry": "**The wallbox has an address of its own.** Once you add it, it is read there, and the inverter behind the WiNet-S no longer reads it.",
-        "search_already_tried": "Already searched, and nothing answered as an inverter: **{tried}**. Pick another range below, or type one. If you do not know it, the address of any computer on the same network as the inverter gives it to you -- replace the last number with 0 and add `/24`.",
+        "search_already_tried": "Searched already, without finding a Sungrow device: **{tried}**. Type the range your inverter is in.",
         "search_checked": "Checked {settled} of {total} addresses; {answered} answered so far.",
         "search_retry": "Nothing answered. Trying again more slowly, because a busy moment can make a sweep miss a device that is there.",
         "search_asking": "Testing {host} for Sungrow devices ({index} of {of}). Open ports there: {ports}.",
         "pick_found_one": "**One Sungrow device has been found**: {breakdown}.",
         "pick_found_many": "**{count} Sungrow devices have been found**: {breakdown}.",
-        "pick_addresses": "{rows} addresses are listed below, because one device can answer at more than one address.",
+        "pick_addresses": "The list has {rows} rows, because some can be reached in more than one way. Rows with the same serial are **one** device: take the first of them, unless you know why not.",
         "pick_inverter_one": "1 inverter",
         "pick_inverter_many": "{count} inverters",
         "pick_wallbox_one": "1 wallbox",
@@ -1885,28 +2039,24 @@
         "wallbox_left_user_current": "Wallbox user-defined current: {amps} A (the inverter's 33545). In the app: the user-defined charging current",
         "wallbox_left_register": "Register {register}: {word}",
         "wallbox_restore_by_hand": "A disabled wallbox answers no write, and the car may need replugging. Set these in the app as listed, then try again; this repair stays open until the wallbox reads as it should.",
-        "network_own": "{network} — this machine's own network",
-        "network_common": "{network} — a common router default",
         "pick_none": "None of these — let me choose",
-        "row_at": "{model} at {host}",
-        "row_serial": "(serial {serial})",
+        "row_serial": "serial {serial}",
         "row_wallbox_at": "{model} (wallbox) at {host}",
         "row_unit_247_at": "{model} at {host}, port {port}",
         "row_diagnosis_only": "(diagnosis only)",
-        "row_route_direct": "the inverter's own LAN port",
-        "row_route_dongle": "through a WiNet-S or Logger",
-        "row_route_unknown": "route not measured -- 6100 neither answered nor refused",
+        "row_route_direct": "own LAN port",
+        "row_route_dongle": "via WiNet-S or Logger",
+        "row_route_unknown": "route unknown",
         "row_proxy_local": "Home Assistant's own address, so a Modbus proxy",
         "row_proxy_hypervisor": "{prefix} is {hypervisor}'s, which issues it to a port it invented, so what answers here is a host relaying: a Modbus proxy",
         "row_proxy_locally_administered": "{prefix} is a locally administered prefix -- software invented this address rather than a maker issuing it, so what answers here is a host relaying, not a Sungrow port: a Modbus proxy",
         "row_foreign_prefix": "the hardware at this address is {prefix}, not Sungrow's AC:19:9F, so something here is relaying: a Modbus proxy, or a forwarded port",
-        "row_same_inverter": "the same inverter as {others}",
-        "role_slave_measured": "cluster slave, measured: device address {address}",
-        "role_master_beside_slave": "cluster master, inferred: device address 1 beside a slave",
-        "role_master_has_battery": "probably the cluster master, inferred: it has the battery",
-        "role_slave_no_battery": "probably a cluster slave, inferred: no battery of its own",
-        "role_address_1": "device address 1, so a master or an inverter on its own",
-        "role_unreadable": "role not readable: a dongle hides the device address",
+        "row_same_inverter": "same inverter as {other}",
+        "role_slave_measured": "slave (device address {address})",
+        "role_master_beside_slave": "master (beside a slave)",
+        "role_master_has_battery": "probably master (has the battery)",
+        "role_slave_no_battery": "probably slave (no battery)",
+        "role_address_1": "master or on its own",
         "notice_title_started": "Diagnosis started: {title}",
         "notice_title_finished": "Diagnosis finished: {title}",
         "notice_title_stopped": "Diagnosis stopped: {title}",
@@ -1937,7 +2087,44 @@
         "notice_name_missing": "The diagnosis will run and write its document. One question is unanswered, and it is the one that decides whether anybody can come back to you about what it finds:",
         "notice_anonymous": "Leaving it empty contributes anonymously, which is a choice this project offers; it is not required.",
         "notice_suggested": "Not required, and worth having: **{question}** -- an anonymous reading cannot be asked a follow-up question.",
-        "notice_answer_where": "Answer them under **Settings → Devices & services → Sungrow Modbus → Configure**, in *Contribute a capability diagnosis*. Saving the options reloads this entry, so answer them before a long run rather than during one."
+        "notice_answer_where": "Answer them under **Settings → Devices & services → Sungrow Modbus → Configure**, in *Contribute a capability diagnosis*. Saving the options reloads this entry, so answer them before a long run rather than during one.",
+        "site_title": "Site",
+        "nothing_answered": "No device there answered on a Modbus port.",
+        "nothing_answered_some": "Devices there with an open Modbus port: {count}. None of them answered as a Sungrow.",
+        "ids_whose": "⚠️ **These IDs belonged to one inverter, and there is more than one here.** Home Assistant cannot tell which. Take them over only if this is the inverter the package read: otherwise its history continues with another inverter's readings.",
+        "waiting_one": "**One more device is waiting: {names}.** Close this window and press **Add** on its card under *Discovered*.",
+        "waiting_many": "**{count} more devices are waiting: {names}.** Close this window and press **Add** on their cards under *Discovered*.",
+        "poll_every": "every {seconds} s",
+        "poll_never": "never",
+        "tier_realtime": "Realtime, {interval}: house load, power flow and running state ({count} registers).",
+        "tier_fast": "Fast, {interval}: PV, grid, phase and battery power, alarms and the battery and EMS settings ({count} registers).",
+        "tier_medium": "Medium, {interval}: battery level, temperatures, charge and discharge schedules, wallbox ({count} registers).",
+        "tier_slowest": "Slowest, {interval}: energy counters, firmware and monthly and yearly totals ({count} registers).",
+        "connection_direct": "direct, no dongle",
+        "connection_winet": "via WiNet-S",
+        "connection_module": "via a communication module",
+        "search_through_ihomemanager": "**An inverter at the iHomeManager's address is one it passes on**, and its readings there may be incomplete. Add the inverter at its own address instead, where it has one.",
+        "restore_all_back": "Every setting is back already."
+      }
+    },
+    "other_inverter": {
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "What the dashboard calls it."
+        },
+        "power": {
+          "name": "Power now",
+          "description": "Its AC output. On a Sungrow: Total active power. While a sensor is unavailable, so are the sums that need it, so pick ones that report 0 at night."
+        },
+        "daily_energy": {
+          "name": "Energy today",
+          "description": "Starts at 0 at midnight. On a Sungrow: Daily PV generation. Without it, today's PV, consumption and self-consumption leave this inverter out."
+        },
+        "total_energy": {
+          "name": "Energy in total",
+          "description": "What it has made since it was installed. On a Sungrow: Total PV generation. The Site's totals rise once by that amount when you add it."
+        }
       }
     }
   },
@@ -1998,8 +2185,8 @@
       "fix_flow": {
         "step": {
           "confirm": {
-            "title": "Start the inverter and put these settings back",
-            "description": "**Check whether your inverter is generating.** A capability test was given permission to stop and restart it, and did not get to the restart — Home Assistant was restarted, the entry was reloaded, or the inverter stopped answering partway through.\n\nFixing this starts the inverter, then puts these settings back and reads each one again to check it took:\n\n{registers}\n\nThe inverter will be started first, then the following written back and read again to confirm:\n\n{registers}\n\nIf anything refuses, you will be told which and this will stay here."
+            "title": "Start the inverter",
+            "description": "**Check whether your inverter is generating.** A capability test stopped it, and it has not been seen running since: it did not start in time, it stopped answering, or Home Assistant was restarted or the entry reloaded before the start.\n\nAfter dark with an empty battery it may only be waiting in standby for the sun. Once it is seen running again, this repair goes away by itself, or lists only the settings still to put back.\n\nSubmitting starts the inverter, then puts back what the test changed and reads it again to check it took. Still to put back:\n\n{registers}\n\nIf anything refuses, you will be told which and this will stay here."
           },
           "not_restored": {
             "title": "Some settings would not go back",
@@ -2046,6 +2233,10 @@
           "restore_failed": "Could not put everything back: {error}"
         }
       }
+    },
+    "site_inverter_missing": {
+      "title": "{title}: an inverter is not set up",
+      "description": "**{title}** adds up inverters that are not all set up in this integration. Missing: **{missing}**.\n\nUntil it is there, most of the sums are unavailable, because a sum without it would be wrong.\n\n- To count it, set it up: **Settings → Devices & services**, as a *Discovered* card or with **Add integration**. It joins by itself.\n- If it is gone for good, take it out under **Configure** on **{title}**, or delete **{title}** if only one inverter is left."
     }
   },
   "options": {
@@ -2090,16 +2281,26 @@
               "capability_test": "Administrators only by default. The capability test changes settings on the inverter and puts them back, and — where you have allowed it above — stops and restarts it. Opening it to users means users who can already change this device; a read-only login still cannot."
             }
           },
+          "cluster": {
+            "name": "Master and slave inverters",
+            "description": "Inverters joined by Sungrow's own communication cable work as one system: the master has the grid meter, and the slaves follow it. Name them, and a Site appears beside them that adds them up: PV, house load and consumption of the whole house. Configure on the Site changes the answer afterwards. Leave both fields empty if this inverter stands alone.",
+            "data": {
+              "master": "Master",
+              "slaves": "Slaves"
+            },
+            "data_description": {
+              "master": "The inverter the grid meter is wired to.",
+              "slaves": "Every inverter that follows this master."
+            }
+          },
           "external": {
             "name": "Another inverter on the same supply",
             "description": "This inverter works out your house load from its own production and its grid meter, so a second, non-Sungrow inverter makes the load read low by exactly what it makes. {reported_load} Pick the entities that report the other inverter's power, and two corrected sensors are added. For energy in kWh, add it as a solar source on the Energy dashboard instead. A source that reports unavailable overnight makes the corrected sensors unknown overnight too, rather than assuming zero.",
             "data": {
-              "external_sources": "Power sensors for the other generation",
-              "external_placement": "Where it is connected"
+              "external_sources": "Power sensors for the other generation"
             },
             "data_description": {
-              "external_sources": "Only power sensors are listed. Pick every one that reports generation this Sungrow cannot see; leave empty to switch the correction off.",
-              "external_placement": "This changes the arithmetic, so it is asked rather than guessed."
+              "external_sources": "Only power sensors are listed. Pick every one that reports generation this Sungrow cannot see, of inverters behind the same grid meter only: one with a grid meter of its own would make the load read too high. Leave empty to switch the correction off."
             }
           },
           "advanced": {
@@ -2172,7 +2373,7 @@
       },
       "promote": {
         "title": "Set up the devices",
-        "description": "Home Assistant found **{count} entities** from the `modbus_sungrow.yaml` package, such as `{example}`. Your recorder history, your statistics and every dashboard card are stored against those entity IDs.\n\n{status}\n\n**Migrate my existing entities** takes those IDs over. History and statistics carry on uninterrupted and your dashboards keep working unchanged. Nothing is copied and nothing is deleted.\n\n**Start fresh** gives this inverter its own IDs, such as `sensor.sh10rt_total_pv_input_power`. Your old history stays where it is, under the old IDs, and your dashboards keep pointing at it.\n\nEither way the entities are identical in every other respect.",
+        "description": "Home Assistant found **{count} entities** from the legacy YAML package `modbus_sungrow.yaml`, such as `{example}`. Your recorder history, your statistics and every dashboard card are stored against those entity IDs.\n\n{status}\n\n**Start fresh** gives this inverter its own IDs, such as `{new_example}`. Where the inverter has an area, Home Assistant puts the area's name in front. Your old history stays where it is, under the old IDs, and your dashboards keep pointing at it.\n\n**Migrate my existing entities** takes those IDs over. History and statistics carry on uninterrupted and your dashboards keep working unchanged. Nothing is copied and nothing is deleted.\n\nEither way the entities are identical in every other respect.",
         "data": {
           "entity_ids": "Entity IDs"
         },
@@ -2237,7 +2438,7 @@
       },
       "ihomemanager": {
         "title": "iHomeManager settings",
-        "description": "An iHomeManager read at its own address. To follow it to a new address or port, search your network again and add it there.",
+        "description": "An iHomeManager read at its own address. If it moves to a new address or port, **Reconfigure** on the entry points it there.",
         "sections": {
           "capability_test": {
             "name": "What the iHomeManager capability test may do",
@@ -2266,25 +2467,41 @@
             }
           }
         }
+      },
+      "site": {
+        "title": "Site",
+        "description": "This *Site* adds up the inverters named here. If another inverter takes over as master, or one joins or leaves, change it here: the sensors and their history stay.\n\n**Other inverters in this house** are neither master nor slave: one of another make, a Sungrow string inverter (SG), or a Sungrow hybrid that works on its own. The master cannot see them, so without them here the house load reads too low. Add only those behind the master's grid meter: one with a grid meter of its own would make it read too high. Set a Sungrow up as a device of its own first.\n\nTo stop adding them up, delete the *Site*. The inverters and their own entities are not affected.",
+        "data": {
+          "master": "Master",
+          "slaves": "Slaves",
+          "other_inverters": "Other inverters in this house"
+        },
+        "data_description": {
+          "master": "The inverter the grid meter is wired to.",
+          "slaves": "Every inverter that follows this master."
+        }
       }
     },
     "error": {
       "nothing_left_to_poll": "Every group is set to never, which would leave the integration with nothing to read and no entities at all. Leave at least one group with an interval.",
       "legacy_package_still_loaded": "The YAML package is still running, so its entities still hold their IDs. Remove `modbus_sungrow.yaml` from your configuration, restart Home Assistant and try again.",
-      "legacy_slot_unknown": "This house ran the YAML package for more than one inverter, and Home Assistant cannot tell which of them this one was, so the old IDs could be another inverter's. Put the YAML package back for one restart, so this inverter's serial is recorded, then remove it, restart again and come back here.",
-      "wallbox_standalone_and_managed": "This wallbox is declared as one no inverter manages, and an inverter is named as managing it. Answer one of the two."
+      "legacy_slot_unknown": "Home Assistant cannot tell that the old IDs were this inverter's: another inverter here has them already, or the YAML package ran for more than one. Put the YAML package back for one restart, so this inverter's serial is recorded, then remove it, restart again and come back here.",
+      "wallbox_standalone_and_managed": "This wallbox is declared as one no inverter manages, and an inverter is named as managing it. Answer one of the two.",
+      "cluster_no_master": "Slaves are picked but no master. Pick the inverter the grid meter is wired to, or empty both fields.",
+      "cluster_no_slave": "A master is picked but no slave. Pick every inverter that follows it. If none does, there is nothing to add up.",
+      "cluster_master_is_slave": "One inverter is picked as master and as slave. It can only be one of them."
     },
     "progress": {
       "running_diagnosis": "Reading your inverter: 19 capability probes. Through a WiNet-S this can take a minute."
     },
     "abort": {
-      "unit_247_entry": "This entry shows a Sungrow Logger's diagnosis and has no settings. If the device moves to another address or port, search your network again and add it there."
+      "unit_247_entry": "This entry shows a Sungrow Logger's diagnosis and has no settings. If the device moves to another address or port, **Reconfigure** on the entry points it there."
     }
   },
   "services": {
     "run_capability_test": {
       "name": "Run extended diagnosis",
-      "description": "Writes to every control this integration can write to, checks each one three ways and puts it back. Unlike the capability diagnosis, this CHANGES SETTINGS on the inverter: it limits the battery and the export, and it briefly forces a charge and a discharge. Everything is recorded before the first write and restored afterwards, and the run reports anything it could not put back. It exists because a wrong scale is invisible to a readback -- write 700 W, get 700 W back -- and only writing can find it. What it may do -- the restart, the export limit, the PV cut and the rest -- is set in the integration's options, each allowed until it is switched off there.",
+      "description": "Writes to every control this integration can write to, checks each one three ways and puts it back. Unlike the capability diagnosis, this CHANGES SETTINGS on the inverter: it limits the battery and the export, and it briefly forces a charge and a discharge. Everything is recorded before the first write and restored afterwards, and the run reports anything it could not put back. It exists because a wrong scale is invisible to a readback -- write 700 W, get 700 W back -- and only writing can find it. What it may do -- the restart, the export limit, the PV cut and the rest -- is set in the integration's options, each allowed until it is switched off there. On a string inverter it runs that inverter's own test.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -2292,7 +2509,7 @@
         },
         "forced_startup": {
           "name": "Forced startup only",
-          "description": "Instead of the capability test, test forced startup under low SoC: with the inverter in standby because its battery is at the minimum and there is no PV, write 0xAA to register 13017, watch the inverter start, write 0x55, watch it go back to standby, and restore the register. Refused in any other state."
+          "description": "Instead of the capability test, test forced startup under low SoC: with the inverter in standby because its battery is at the minimum and there is no PV, write 0xAA to register 13017, watch the inverter start, write 0x55, watch it go back to standby, and restore the register. Refused in any other state. A string inverter has none."
         }
       }
     },
@@ -2347,7 +2564,7 @@
       "message": "A diagnosis is already running on this inverter. Two at once would compete for one of its very few Modbus connections."
     },
     "not_on_string_inverter": {
-      "message": "{title} is a string inverter. This action writes to a hybrid inverter's registers; a string inverter's own capability test is **Diagnosis: start** on its device page, in an extended mode."
+      "message": "{title} is a string inverter. Starting, stopping and forced startup write to registers only a hybrid inverter has. A string inverter's own capability test is **Run extended diagnosis** without *Forced startup only*."
     },
     "ev_charger_user_current_mode": {
       "message": "The user-defined current is taken only in the user-defined charge mode; the inverter refuses it in any other. Set {mode_entity} to User defined first."
@@ -2408,6 +2625,9 @@
     },
     "testimony_missing": {
       "message": "{title}: answer the diagnosis's questions before an extended test. An extended test writes settings and reads them back, and what it finds can only be understood together with the house it ran in — no register reports any of this. On Settings → Devices & services → Sungrow Modbus → Configure, under \"Contribute a capability diagnosis\", answer: \"How this inverter is connected\", \"Is a Modbus proxy in the path?\" and \"Is there another inverter here that is not a Sungrow?\". Each has an answer for every house — \"not sure\", \"I do not know\", \"no\" — so none of them asks you to guess. A read-only diagnosis runs without them."
+    },
+    "not_on_site": {
+      "message": "{title} adds up several inverters and is not one itself. Choose the inverter this action is meant for."
     }
   }
 }

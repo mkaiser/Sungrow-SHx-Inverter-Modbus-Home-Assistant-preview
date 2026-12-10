@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from modbus_connection import ModbusError, ModbusExceptionError
@@ -16,6 +17,7 @@ from homeassistant.components.time import TimeEntityDescription
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import Entity, EntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 from sungrow_modbus import Capability, RegisterValue, present
 
 from .const import DOMAIN
@@ -140,6 +142,21 @@ class SungrowEntityDescription(EntityDescription):
     """
 
 
+def state_key(text: str) -> str:
+    """Return the state a word of the library's tables is, for translation.
+
+    Without a remark in brackets, which is about the table and not the state:
+    `on (V1.0.2's code)` is `on`.
+    """
+    return slugify(text.partition(" (")[0])
+
+
+def states_of(table: Mapping[int, str]) -> dict[str, str]:
+    """Return a table's states by key, each with its label in English."""
+    words = (text.partition(" (")[0] for text in table.values())
+    return {state_key(word): word[:1].upper() + word[1:] for word in words}
+
+
 @dataclass(frozen=True, kw_only=True)
 class SungrowSensorDescription(SungrowEntityDescription, SensorEntityDescription):
     """Describe a Sungrow sensor."""
@@ -184,6 +201,13 @@ class SungrowSensorDescription(SungrowEntityDescription, SensorEntityDescription
     `sungrow_modbus.hybrid_inverter.daily_cycle`.
     """
 
+    states: Mapping[str, str] | None = None
+    """What a coded value can say: the state's key, and its English label.
+
+    From `states_of` the library's table, so that a German installation reads
+    German. Set with `options`, which are the keys.
+    """
+
     smoothed_over: float | None = None
     """Report a moving average over this many seconds, not the raw reading.
 
@@ -204,16 +228,6 @@ class SungrowExternalSensorDescription(SungrowSensorDescription):
     then places the entity on the tier that reads that value, which matters
     here: the corrected load must not visibly lag `sensor.load_power`, the
     number it exists to replace on a dashboard.
-    """
-
-    behind_meter_only: bool = False
-    """Create this only where the foreign inverter is behind the same meter.
-
-    True for the corrected load, because separately metered production never
-    passed through the Sungrow's meter and its load figure is already right
-    -- so the entity would be a knowing duplicate of `load_power`. False for
-    site production, which is the sum of what the site makes however it is
-    metered.
     """
 
 
@@ -333,6 +347,16 @@ def as_reading(value: object) -> float | int | str | None:
     if isinstance(value, (int, float, str)):
         return value
     return None
+
+
+def as_state(
+    description: SungrowSensorDescription, value: object
+) -> float | int | str | None:
+    """Return a value as a sensor's state: a coded one as its key (`state_key`)."""
+    reading = as_reading(value)
+    if description.states is None or not isinstance(reading, str):
+        return reading
+    return state_key(reading)
 
 
 def write_failed(entity_id: str, error: object) -> HomeAssistantError:

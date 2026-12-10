@@ -39,34 +39,42 @@ from sungrow_modbus import (
     power_from_bms,
 )
 from sungrow_modbus.addresses import DIRECT_ONLY_PROBE
+from sungrow_modbus.battery import family_of
 from sungrow_modbus.diagnosis_document import OTHER_INVERTER_YES
 
+from . import cluster
 from .config_flow_schemas import (
     _entity_id_style_selector,
     _other_inverter_schema,
     _testimony_schema,
     battery_options,
+    cluster_fields,
+    others_field,
 )
 from .const import (
     AUDIENCE_ADMINS,
     AUDIENCE_USERS,
     CAPABILITY_TEST_OPTIONS,
     CAPABILITY_TEST_PERMISSION_DEFAULT,
+    CLUSTER_ASKED,
+    CLUSTER_MASTER,
+    CLUSTER_SLAVES,
     CONF_ADD_DEVICES,
     CONF_BATTERY_CAPACITY,
     CONF_BATTERY_CAPACITY_REPORTED,
     CONF_BATTERY_MAX_POWER,
     CONF_CAPABILITY_TEST_WALLBOX,
+    CONF_CLUSTER,
     CONF_DIAGNOSIS_COMMENT,
     CONF_DIAGNOSIS_OTHER_INVERTER,
     CONF_DIAGNOSIS_OTHER_INVERTER_DETAIL,
     CONF_ENTITY_IDS,
-    CONF_EXTERNAL_PLACEMENT,
     CONF_EXTERNAL_SOURCES,
     CONF_INTERVALS,
     CONF_KIND,
     CONF_LEGACY_SLOT,
     CONF_MODE,
+    CONF_OTHERS,
     CONF_PERMISSIONS,
     CONF_PUBLISH_ADDRESS,
     CONF_REPORTER,
@@ -74,7 +82,6 @@ from .const import (
     CONF_WALLBOX_MAX_AMPS,
     CONF_WALLBOX_STANDALONE,
     DEFAULT_CAPABILITY_TEST_WALLBOX,
-    DEFAULT_EXTERNAL_PLACEMENT,
     DEFAULT_PERMISSIONS,
     DEFAULT_WALLBOX_STANDALONE,
     DOMAIN,
@@ -84,14 +91,14 @@ from .const import (
     INTERVAL_MINIMUM,
     INTERVAL_NEVER,
     KIND_IHOMEMANAGER,
+    KIND_SITE,
     KIND_STRING_INVERTER,
     KIND_WALLBOX,
     MODE_DEVICES,
     MODE_DIAGNOSTICS,
-    PLACEMENT_BEHIND_METER,
-    PLACEMENT_SEPARATE,
     SECTION_ADVANCED,
     SECTION_CAPABILITY_TEST,
+    SECTION_CLUSTER,
     SECTION_DIAGNOSIS,
     SECTION_EXTERNAL,
     SECTION_PERMISSIONS,
@@ -103,14 +110,25 @@ from .flow_entity_ids import async_ask_entity_ids, flow_texts
 from .migration import (
     IdSwitch,
     async_legacy_ids_live,
+    async_plain_slot_taken,
     async_plan_id_switch,
     async_resolve_legacy_slot,
     async_switch_entity_ids,
+    stored_legacy_slot,
 )
 from .route import async_direct
 from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
+
+
+#: What each poll tier reads, as a sentence of the polling section.
+TIER_SENTENCES = {
+    "realtime": "tier_realtime",
+    "fast": "tier_fast",
+    "medium": "tier_medium",
+    "slowest": "tier_slowest",
+}
 
 
 def _switch_placeholders(
@@ -198,6 +216,8 @@ class SungrowOptionsFlow(OptionsFlow):
             return await self.async_step_ihomemanager()
         if self.config_entry.data.get(CONF_KIND) in UNIT_247_KINDS:
             return self.async_abort(reason="unit_247_entry")
+        if self.config_entry.data.get(CONF_KIND) == KIND_SITE:
+            return await self.async_step_site()
         errors: dict[str, str] = {}
         if user_input is not None:
             intervals = {
@@ -207,8 +227,25 @@ class SungrowOptionsFlow(OptionsFlow):
                 # The one refusal on this page. An entry polling nothing is
                 # not a configuration, it is an entry that should be deleted.
                 errors["base"] = "nothing_left_to_poll"
+            elif (
+                problem := cluster.problem(
+                    (asked := user_input.get(SECTION_CLUSTER, {})).get(CLUSTER_MASTER),
+                    asked.get(CLUSTER_SLAVES, []),
+                )
+            ) is not None:
+                errors["base"] = problem
             else:
-                external = user_input[SECTION_EXTERNAL]
+                if SECTION_CLUSTER in user_input:
+                    # Before the rest of the page is built on this entry's
+                    # options, which the answer may be added to.
+                    cluster.async_store(
+                        self.hass,
+                        cluster.record(
+                            asked.get(CLUSTER_MASTER),
+                            asked.get(CLUSTER_SLAVES, []),
+                            cluster.hybrid_entries(self.hass),
+                        ),
+                    )
                 options: dict[str, Any] = {
                     **self.config_entry.options,
                     CONF_INTERVALS: intervals,
@@ -217,8 +254,7 @@ class SungrowOptionsFlow(OptionsFlow):
                         **self.config_entry.options.get(CONF_PERMISSIONS, {}),
                         **user_input[SECTION_PERMISSIONS],
                     },
-                    CONF_EXTERNAL_SOURCES: external.get(CONF_EXTERNAL_SOURCES, []),
-                    CONF_EXTERNAL_PLACEMENT: external[CONF_EXTERNAL_PLACEMENT],
+                    **user_input.get(SECTION_EXTERNAL, {}),
                     **user_input[SECTION_DIAGNOSIS],
                     **user_input[SECTION_CAPABILITY_TEST],
                     **battery_options(user_input[SECTION_ADVANCED]),
@@ -282,7 +318,8 @@ class SungrowOptionsFlow(OptionsFlow):
                     {
                         **DEFAULT_INTERVALS,
                         **self.config_entry.options.get(CONF_INTERVALS, {}),
-                    }
+                    },
+                    texts,
                 ),
                 "reported_load": self._async_load_now(texts),
                 "measured": await self._async_diagnosis_measured(texts),
@@ -327,7 +364,12 @@ class SungrowOptionsFlow(OptionsFlow):
             self._async_polling_schema(current), {"collapsed": False}
         )
         schema[probatio.Required(SECTION_PERMISSIONS)] = self._permissions_section()
-        schema[probatio.Required(SECTION_EXTERNAL)] = self._external_section()
+        if (cluster_section := self._cluster_section()) is not None:
+            schema[probatio.Required(SECTION_CLUSTER)] = cluster_section
+        serial = self.config_entry.unique_id
+        if serial is None or cluster.site_of(self.hass, serial) is None:
+            # The Site asks this for the whole house, where there is one.
+            schema[probatio.Required(SECTION_EXTERNAL)] = self._external_section()
         schema[probatio.Required(SECTION_ADVANCED)] = self._advanced_section()
         schema[probatio.Required(SECTION_DIAGNOSIS)] = self._diagnosis_section()
         schema[probatio.Required(SECTION_CAPABILITY_TEST)] = (
@@ -366,6 +408,85 @@ class SungrowOptionsFlow(OptionsFlow):
             {"collapsed": True},
         )
 
+    async def async_step_site(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change which inverters a Site adds up, and what else makes power.
+
+        The one place that says so once there is a Site. Master and slaves
+        must be filled: deleting the entry is how a cluster ends.
+        """
+        answer = self.config_entry.options[CONF_CLUSTER]
+        master, slaves = answer[CLUSTER_MASTER], answer[CLUSTER_SLAVES]
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            master, slaves = user_input[CLUSTER_MASTER], user_input[CLUSTER_SLAVES]
+            if (problem := cluster.problem(master, slaves)) is None:
+                changed = cluster.record(
+                    master,
+                    slaves,
+                    {
+                        *answer[CLUSTER_ASKED],
+                        *cluster.hybrid_entries(self.hass),
+                    },
+                )
+                cluster.async_replace_others(self.hass, changed, self.config_entry)
+                return self.async_create_entry(
+                    data={
+                        CONF_CLUSTER: changed,
+                        CONF_OTHERS: user_input.get(CONF_OTHERS, []),
+                    }
+                )
+            errors["base"] = problem
+        labels = self._cluster_labels()
+        for serial in cluster.members(answer):
+            # A member that is not set up stays in the answer, and in view.
+            labels.setdefault(serial, serial)
+        return self.async_show_form(
+            step_id="site",
+            data_schema=probatio.Schema(
+                {
+                    **cluster_fields(labels, master, slaves, required=True),
+                    **others_field(self.config_entry.options.get(CONF_OTHERS, [])),
+                }
+            ),
+            errors=errors,
+        )
+
+    def _cluster_labels(self) -> dict[str, str]:
+        """Return the hybrid inverters set up here, by serial."""
+        return {
+            serial: cluster.entry_label(self.hass, entry)
+            for serial, entry in cluster.hybrid_entries(self.hass).items()
+        }
+
+    def _cluster_section(self) -> Any:
+        """Return the setup's question about a cluster, or None.
+
+        Only with two inverters, and only for one that is on no Site: the
+        Site's own page has the answer then. Never asked, it opens with what
+        the device addresses suggest and unfolded: the entry was set up
+        before the question existed.
+        """
+        entries = cluster.hybrid_entries(self.hass)
+        serial = self.config_entry.unique_id
+        if serial not in entries or len(entries) < 2:
+            return None
+        if cluster.site_of(self.hass, serial) is not None:
+            return None
+        asked = cluster.known_answer(self.hass, serial) is not None
+        master, slaves = (
+            (None, [])
+            if asked
+            else cluster.suggestion(
+                {one: cluster.unit_of(entry) for one, entry in entries.items()}
+            )
+        )
+        return section(
+            probatio.Schema(cluster_fields(self._cluster_labels(), master, slaves)),
+            {"collapsed": asked},
+        )
+
     def _external_section(self) -> Any:
         """Return the questions about a generator the Sungrow cannot see.
 
@@ -386,18 +507,6 @@ class SungrowOptionsFlow(OptionsFlow):
                             domain="sensor",
                             device_class=SensorDeviceClass.POWER,
                             multiple=True,
-                        )
-                    ),
-                    probatio.Required(
-                        CONF_EXTERNAL_PLACEMENT,
-                        default=options.get(
-                            CONF_EXTERNAL_PLACEMENT, DEFAULT_EXTERNAL_PLACEMENT
-                        ),
-                    ): SelectSelector(
-                        SelectSelectorConfig(
-                            mode=SelectSelectorMode.LIST,
-                            translation_key="external_placement",
-                            options=[PLACEMENT_BEHIND_METER, PLACEMENT_SEPARATE],
                         )
                     ),
                 }
@@ -714,7 +823,8 @@ class SungrowOptionsFlow(OptionsFlow):
         """Return (serial, title) of every inverter entry that could manage a wallbox.
 
         Every entry of this integration that is an inverter -- not a wallbox,
-        not an iHomeManager, Logger or other unit-247 device -- with a serial
+        not an iHomeManager, Logger or other unit-247 device, not a Site --
+        with a serial
         to be named by. Which one manages the wallbox is the owner's to say:
         an inverter's EV charger block reads its factory state on houses with
         no wallbox at all, so nothing read here could choose for them.
@@ -735,16 +845,26 @@ class SungrowOptionsFlow(OptionsFlow):
     async def _async_slot(self) -> str | None:
         """Return the entry's YAML slot, measuring again where none is known.
 
-        Stored and known wins. Absent -- a diagnostics entry, whose setup
-        never asked -- or stored as undetermined is measured again, since the
-        package may be running now; the page that told the owner it could
-        not be determined said that is how to fix it.
+        Stored and known wins. An entry on legacy ids with no stored slot
+        predates the slot and holds the unsuffixed ids: that is what it
+        claimed, and measuring could find another slot and leave its entities
+        where they are. Any other absent slot -- a diagnostics entry, whose
+        setup never asked, or an entry that never claimed -- and one stored as
+        undetermined is measured, since the package may be running now; the
+        page that told the owner it could not be determined said that is how
+        to fix it.
         """
         slot: str | None = self.config_entry.data.get(CONF_LEGACY_SLOT)
+        if self._entity_id_style() == ENTITY_IDS_MIGRATE:
+            slot = stored_legacy_slot(self.config_entry)
         if slot is None:
             slot = await async_resolve_legacy_slot(
                 self.hass, self.config_entry.unique_id
             )
+            if slot == "" and async_plain_slot_taken(
+                self.hass, self.config_entry.entry_id
+            ):
+                return None
         return slot
 
     async def async_step_entity_ids(
@@ -881,7 +1001,11 @@ class SungrowOptionsFlow(OptionsFlow):
             return await self.async_step_slot_unknown()
 
         asked = await async_ask_entity_ids(
-            self, step_id="promote", slot=slot, user_input=user_input
+            self,
+            step_id="promote",
+            slot=slot,
+            name=self.config_entry.title,
+            user_input=user_input,
         )
         if isinstance(asked, str):
             return await self._async_promote(asked)
@@ -959,28 +1083,31 @@ class SungrowOptionsFlow(OptionsFlow):
         )
 
     @callback
-    def _async_tier_table(self, current: dict[str, int]) -> dict[str, str]:
+    def _async_tier_table(
+        self, current: dict[str, int], texts: Texts
+    ) -> dict[str, str]:
         """Return what each tier actually reads, as one plain sentence.
 
         It answers the question four bare numbers raise and cannot: what am
         I slowing down? Plain text, because Home Assistant renders a
         section's description without markdown, so a table would arrive as a
-        row of pipes.
+        row of pipes. What each tier holds is named in words rather than by
+        its first registers, whose names exist in English only.
         """
         parts = []
-        for tier, components in TIER_COMPONENTS.items():
-            fields = sorted(
-                name
-                for component in components
-                for name in COMPONENTS[component].declared_fields
+        for tier, sentence in TIER_SENTENCES.items():
+            count = sum(
+                len(COMPONENTS[component].declared_fields)
+                for component in TIER_COMPONENTS[tier]
             )
             interval = current.get(tier, DEFAULT_INTERVALS[tier])
-            shown = "never" if interval == INTERVAL_NEVER else f"every {interval} s"
-            examples = ", ".join(name.replace("_", " ") for name in fields[:3])
-            parts.append(
-                f"{tier.capitalize()}, {shown}: {len(fields)} registers ({examples}, …)"
+            shown = (
+                texts("poll_never")
+                if interval == INTERVAL_NEVER
+                else texts("poll_every", seconds=interval)
             )
-        return {"tiers": "; ".join(parts) + "."}
+            parts.append(texts(sentence, interval=shown, count=count))
+        return {"tiers": " ".join(parts)}
 
     @callback
     def _async_load_now(self, texts: Texts) -> str:
@@ -1086,7 +1213,9 @@ class SungrowOptionsFlow(OptionsFlow):
         )
 
         if Capability.SUNGROW_BATTERY in runtime.capabilities:
-            model = model_for_capacity(capacity)
+            model = model_for_capacity(
+                capacity, family_of(device.field("battery_firmware_version"))
+            )
             if model is not None:
                 return texts(
                     "battery_sungrow",

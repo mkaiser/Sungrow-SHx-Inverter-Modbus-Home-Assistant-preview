@@ -59,17 +59,22 @@ from sungrow_modbus.addresses import field_address
 from sungrow_modbus.hybrid_inverter.capabilities import OUTPUT_TYPES, known_absent
 from sungrow_modbus.string_inverter import TIER_COMPONENTS as STRING_INVERTER_TIERS
 
-from . import recording, wifi_module
+from . import documented_capability_test as documented, recording, wifi_module
 from .const import (
+    CONF_CLUSTER,
+    CONF_CLUSTER_ASKED,
     CONF_KIND,
     CONF_REGISTER_DUMP,
     CONF_UNIT_ID,
     CONF_WALLBOX_MANAGED_BY,
     DOMAIN,
+    KIND_SITE,
 )
 from .coordinator import COMPONENT_TIERS, SungrowConfigEntry
 from .diagnosis_document import async_build, attach_capability_test
 from .migration import DESCRIPTIONS, legacy_entity_id
+from .site import NotReporting, Site
+from .site_descriptions import SITE_SENSORS, SungrowSiteSensorDescription
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,12 +83,15 @@ _LOGGER = logging.getLogger(__name__)
 #: serial is *also* a register reading — key-based redaction of the identity
 #: block alone leaves it sitting in the readings, which is what
 #: `test_the_serial_and_host_are_redacted` exists to catch.
-#: `CONF_WALLBOX_MANAGED_BY` is an option whose value is an inverter's serial.
+#: `CONF_WALLBOX_MANAGED_BY` is an option whose value is an inverter's serial,
+#: and `CONF_CLUSTER` and `CONF_CLUSTER_ASKED` list several.
 TO_REDACT = {
     CONF_HOST,
     "serial_number",
     "sungrow_inverter_serial",
     CONF_WALLBOX_MANAGED_BY,
+    CONF_CLUSTER,
+    CONF_CLUSTER_ASKED,
 }
 
 #: Register addresses holding the serial number, excluded from the raw dump.
@@ -97,9 +105,37 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: SungrowConfigEntry
 ) -> dict[str, Any]:
     """Return everything worth knowing about this entry, its recording included."""
+    if entry.data.get(CONF_KIND) == KIND_SITE:
+        return _site(hass, entry)
     report = await _async_report(hass, entry)
     await recording.async_attach(report, entry)
     return report
+
+
+def _site(hass: HomeAssistant, entry: SungrowConfigEntry) -> dict[str, Any]:
+    """Return a Site's report: what it counts, with no serial in it."""
+    site = Site(hass, entry)
+    return {
+        "entry": async_redact_data(
+            {"kind": KIND_SITE, "options": dict(entry.options)}, TO_REDACT
+        ),
+        "inverters": len(site.serials),
+        "reporting": site.reporting,
+        "readings": {
+            description.key: _site_reading(site, description)
+            for description in SITE_SENSORS
+        },
+    }
+
+
+def _site_reading(
+    site: Site, description: SungrowSiteSensorDescription
+) -> float | None:
+    """Return a Site's value, None while an inverter it needs is silent."""
+    try:
+        return description.value(site)
+    except NotReporting:
+        return None
 
 
 async def _async_report(
@@ -108,7 +144,14 @@ async def _async_report(
     """Return everything worth knowing about this entry but its recording."""
     runtime = entry.runtime_data
     if runtime.is_device_only:
-        document = getattr(runtime.diagnosis, "state", None)
+        state = getattr(runtime.diagnosis, "state", None)
+        kept = getattr(state, "document", None)
+        # The last diagnosis's document, already masked for publishing. Held in
+        # memory, so a restart empties it; the test's runs come from the store.
+        document = dict(kept) if kept else None
+        runs = await _async_documented_runs(hass, entry)
+        if document is not None:
+            document.update(runs)
         return {
             "entry": async_redact_data(
                 {
@@ -120,8 +163,8 @@ async def _async_report(
                 },
                 TO_REDACT,
             ),
-            # The last diagnosis's document, already masked for publishing.
-            "diagnosis": getattr(document, "document", None),
+            "diagnosis": document,
+            **(runs if document is None else {}),
         }
     if runtime.is_wallbox_only:
         coordinator = runtime.wallbox
@@ -214,8 +257,9 @@ async def _async_string_inverter_diagnostics(
 ) -> dict[str, Any]:
     """Return an SG entry's report: the same shape, less the hybrid's parts.
 
-    No capabilities, entity gates, block read test or capability test: each is
-    the hybrid's. The diagnosis is the SG's own document, as the button builds.
+    No capabilities, entity gates or block read test: each is the hybrid's.
+    The diagnosis is the SG's own document, as the button builds, with the kept
+    runs of its own capability test.
     """
     runtime = entry.runtime_data
     device = runtime.inverter_coordinator.device
@@ -258,7 +302,27 @@ async def _async_string_inverter_diagnostics(
     except Exception as err:  # the report matters more than one section of it
         _LOGGER.exception("Could not build the diagnosis for %s", entry.title)
         report["diagnosis"] = {"error": f"{type(err).__name__}: {err}"}
+    report["diagnosis"].update(await _async_documented_runs(hass, entry))
     return report
+
+
+async def _async_documented_runs(
+    hass: HomeAssistant, entry: SungrowConfigEntry
+) -> dict[str, Any]:
+    """Return the kept runs of a documented device's test, under their key.
+
+    From the store, so they outlive a restart. Empty where the device has no
+    such test or no run is kept.
+    """
+    kind = documented.kind_of(entry)
+    if kind is None or kind.device(entry) is None:
+        return {}
+    try:
+        section = await documented.async_section(hass, entry)
+    except Exception as err:  # the report matters more than one section of it
+        _LOGGER.exception("Could not read the test runs of %s", entry.title)
+        return {kind.document_key: {"error": f"{type(err).__name__}: {err}"}}
+    return {} if section is None else {kind.document_key: section}
 
 
 #: What the download says when no diagnosis has measured the blocks since start.

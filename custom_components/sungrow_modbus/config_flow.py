@@ -63,15 +63,22 @@ from sungrow_modbus.string_inverter import model_for as string_inverter_model_fo
 from sungrow_modbus.wallbox import probe_units as wallbox_probe_units
 from sungrow_modbus.wallbox.device import SungrowWallbox
 
-from . import wifi_module
+from . import cluster, wifi_module
 from .config_flow_schemas import (
     NOT_LISTED,
     STEP_USER_DATA_SCHEMA,
+    UNIT_247_DATA_SCHEMA,
     _described,
     _is_container_bridge,
     _scan_schema,
+    cluster_fields,
 )
 from .const import (
+    CLUSTER_ASKED,
+    CLUSTER_MASTER,
+    CLUSTER_SLAVES,
+    CONF_CLUSTER,
+    CONF_CLUSTER_ASKED,
     CONF_DIAGNOSIS_TRANSPORT,
     CONF_ENTITY_IDS,
     CONF_KIND,
@@ -90,6 +97,7 @@ from .const import (
     ENTITY_IDS_NEW,
     IDENTIFY_UNITS,
     KIND_IHOMEMANAGER,
+    KIND_SITE,
     KIND_STRING_INVERTER,
     KIND_WALLBOX,
     MODE_DEVICES,
@@ -103,9 +111,13 @@ from .const import (
 )
 from .flow_entity_ids import async_ask_entity_ids, flow_texts
 from .links import unit_247_params, wallbox_tls_params
-from .migration import async_resolve_legacy_slot
+from .migration import (
+    async_measured_slot,
+    async_plain_slot_taken,
+    async_resolve_legacy_slot,
+)
 from .route import async_direct
-from .texts import Texts
+from .texts import Texts, async_cached_texts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -192,6 +204,36 @@ def _kind_data(device_type_code: int | None) -> dict[str, str]:
     if inverter_kind(device_type_code) == STRING_INVERTER:
         return {CONF_KIND: KIND_STRING_INVERTER}
     return {}
+
+
+async def _async_inverter_row(
+    inverter: SungrowInverter,
+    host: str,
+    port: int,
+    unit_id: int,
+    *,
+    direct: bool | None,
+    battery: bool | None,
+) -> dict[str, Any]:
+    """Return what the picker needs of an inverter that answered here."""
+    return {
+        CONF_HOST: host,
+        CONF_PORT: port,
+        CONF_UNIT_ID: unit_id,
+        "serial": inverter.serial_number,
+        "model": _model_of(inverter),
+        "kind": _kind_data(inverter.device_type_code),
+        "hostname": await async_hostname(host),
+        # Asked after the identity read, never before: an ARP entry exists
+        # only once this machine has talked to the address.
+        # `network_records.py` asks it the same way for the diagnosis.
+        "mac_prefix": await async_mac_prefix(host),
+        "direct": direct,
+        "battery": battery,
+        # Rebuilt by `_described`, which is the only place that knows whether
+        # this address shares a serial with another.
+        "label": "",
+    }
 
 
 async def _async_has_battery(unit: Any) -> bool | None:
@@ -285,6 +327,25 @@ async def _async_probe_unit_247(
     return found
 
 
+async def _async_unit_247_row(
+    who: Identity, host: str, port: int, *, tls: bool, texts: Texts
+) -> dict[str, Any]:
+    """Return what the picker and the entry need of an iHomeManager or Logger."""
+    hostname = await async_hostname(host)
+    model = (who.model or str(who.kind)).removeprefix("a ")
+    label = texts("row_unit_247_at", model=model, host=hostname or host, port=port)
+    if who.kind != KIND_IHOMEMANAGER:
+        label += " " + texts("row_diagnosis_only")
+    return {
+        CONF_HOST: host,
+        CONF_PORT: port,
+        CONF_TLS: tls,
+        CONF_KIND: who.kind,
+        "model": model,
+        "label": label,
+    }
+
+
 async def _async_probe_wallbox(
     hass: HomeAssistant, host: str
 ) -> tuple[str, str] | None:
@@ -324,7 +385,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     #: 2 names the diagnosis and the capability test, 3 takes the wallbox
     #: options from an inverter entry: `entry_migration.py`.
-    MINOR_VERSION = 3
+    MINOR_VERSION = 4
 
     @staticmethod
     @callback
@@ -372,6 +433,9 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         #: endpoint is the inverter's own LAN port -- set when this flow finds
         #: an inverter that is already set up somewhere else.
         self._move: tuple[ConfigEntry, dict[str, Any], bool | None] | None = None
+        #: The owner's answer about the master/slave cluster this inverter is
+        #: in, as `cluster.py` stores it.
+        self._cluster: cluster.Record | None = None
         #: What an mDNS record announced: host, kind, model and the serial it
         #: named, if any. A hint until the device answers over Modbus.
         self._discovered: dict[str, Any] = {}
@@ -446,7 +510,9 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
             # by itself: the search updates the host of the same serial.
             return self.async_abort(reason="wallbox_entry")
         if entry.data.get(CONF_KIND) in UNIT_247_KINDS:
-            return self.async_abort(reason="unit_247_entry")
+            return await self.async_step_reconfigure_unit_247()
+        if entry.data.get(CONF_KIND) == KIND_SITE:
+            return self.async_abort(reason="site_entry")
         errors: dict[str, str] = {}
         texts = await flow_texts(self)
         placeholders: dict[str, str] = {
@@ -487,6 +553,58 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
             description_placeholders=placeholders,
+        )
+
+    async def async_step_reconfigure_unit_247(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Point an iHomeManager's or a Logger's entry at another address or port.
+
+        An iHomeManager takes one connection per port, so another client can
+        take the port an entry was made on. Neither device documents a serial,
+        so all that can be checked is that the same **kind** answers there,
+        and the form says so. The entry keeps its unique id, the place it was
+        first found: its entities and its device are keyed by it, and a new
+        one would detach their history.
+        """
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host, port = user_input[CONF_HOST], user_input[CONF_PORT]
+            if (host, port) == (entry.data[CONF_HOST], entry.data[CONF_PORT]):
+                return self.async_abort(reason="connection_unchanged")
+            self._async_abort_entries_match(
+                {CONF_HOST: host, CONF_PORT: port, CONF_KIND: entry.data[CONF_KIND]}
+            )
+            tls = port == WALLBOX_TLS_PORT
+            who = await _async_probe_unit_247(self.hass, host, port, tls=tls)
+            if who is not None and who.kind == entry.data[CONF_KIND]:
+                self.hass.config_entries.async_update_entry(
+                    entry,
+                    data={
+                        **entry.data,
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_TLS: tls,
+                    },
+                )
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(
+                    reason="connection_moved",
+                    description_placeholders={"title": entry.title},
+                )
+            errors["base"] = "unit_247_not_there"
+        return self.async_show_form(
+            step_id="reconfigure_unit_247",
+            data_schema=self.add_suggested_values_to_schema(
+                UNIT_247_DATA_SCHEMA, user_input or entry.data
+            ),
+            errors=errors,
+            description_placeholders={
+                "title": entry.title,
+                "host": entry.data[CONF_HOST],
+                "port": str(entry.data[CONF_PORT]),
+            },
         )
 
     async def async_step_move(
@@ -847,12 +965,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         placeholders: dict[str, str] = {}
 
         if user_input is not None:
-            # Remembered whether it succeeds or not, so a retry offers the
-            # range that was tried rather than starting from the detected one
-            # again -- the user is usually correcting it, not rejecting it.
             self._searched = user_input[CONF_NETWORK]
-            if self._searched not in self._tried:
-                self._tried.append(self._searched)
             try:
                 # Validated here rather than inside the task, so a typed
                 # range that cannot be parsed comes straight back to this
@@ -872,20 +985,21 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_NETWORK] = "invalid_network"
                 placeholders["error"] = str(err)
             else:
+                if self._searched not in self._tried:
+                    self._tried.append(self._searched)
                 return await self.async_step_searching()
 
+        own = await self._async_default_network()
+        # After a search that found nothing the field is empty, because any
+        # range filled in there would be a guess.
+        network = "" if self._tried else own
+        if errors:
+            # Mistyped: correcting it beats typing it again.
+            network = self._searched
         texts = await flow_texts(self)
         return self.async_show_form(
             step_id="search",
-            # Not prefilled with the range that just failed: after a sweep
-            # that found nothing, the one range certainly not worth trying
-            # again is the one just tried. The picker drops it and offers the
-            # next candidate instead.
-            data_schema=_scan_schema(
-                await self._async_default_network() if not self._tried else "",
-                self._tried,
-                texts=texts,
-            ),
+            data_schema=_scan_schema(network),
             errors=errors,
             description_placeholders={
                 **placeholders,
@@ -896,7 +1010,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                     texts("search_already_tried", tried=", ".join(self._tried))
                     if self._tried
                     else texts("search_prefilled")
-                    if await self._async_default_network()
+                    if own
                     else texts("search_not_detected")
                 ),
             },
@@ -1102,23 +1216,9 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
             ) is None:
                 continue
             seen.add(host)
-            hostname = await async_hostname(host)
-            model = (who.model or str(who.kind)).removeprefix("a ")
-            self._unit_247[f"{host}:{port}"] = {
-                CONF_HOST: host,
-                CONF_PORT: port,
-                CONF_TLS: tls,
-                CONF_KIND: who.kind,
-                "model": model,
-                "label": texts(
-                    "row_unit_247_at", model=model, host=hostname or host, port=port
-                )
-                + (
-                    ""
-                    if who.kind == KIND_IHOMEMANAGER
-                    else " " + texts("row_diagnosis_only")
-                ),
-            }
+            self._unit_247[f"{host}:{port}"] = await _async_unit_247_row(
+                who, host, port, tls=tls, texts=texts
+            )
         _LOGGER.debug(
             "Identified %s device(s) at unit 247 on %s: %s",
             len(self._unit_247),
@@ -1175,7 +1275,10 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
             menu_options=["search", "manual", "start_over"],
             description_placeholders={
                 "scanned": self._searched,
-                "candidates": str(self._candidates),
+                "answered": (await flow_texts(self))(
+                    "nothing_answered_some" if self._candidates else "nothing_answered",
+                    count=self._candidates,
+                ),
             },
         )
 
@@ -1228,7 +1331,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                 len({entry["serial"] for entry in self._found.values()}),
                 found.get("inverters", 1),
             )
-            return await self.async_step_name()
+            return await self.async_step_cluster()
 
         # In the order `_described` put them, not re-sorted by address: it
         # ranks a direct path above a dongle, which a plain `sorted()` here
@@ -1318,6 +1421,15 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                         entry.get("direct") is False for entry in self._found.values()
                     )
                     else ""
+                )
+                + (
+                    "\n\n" + texts("search_through_ihomemanager")
+                    if any(
+                        device[CONF_KIND] == KIND_IHOMEMANAGER
+                        and device[CONF_HOST] in self._found
+                        for device in self._unit_247.values()
+                    )
+                    else ""
                 ),
             },
             last_step=False,
@@ -1386,6 +1498,9 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         device = discovery_info["device"]
         if device == DEVICE_UNIT_247:
+            self._async_abort_entries_match(
+                {key: discovery_info[key] for key in (CONF_KIND, CONF_HOST, CONF_PORT)}
+            )
             unique_id = (
                 f"{discovery_info[CONF_KIND]}-{discovery_info[CONF_HOST]}"
                 f"-{discovery_info[CONF_PORT]}"
@@ -1395,7 +1510,10 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
         self._offered = discovery_info
-        self.context["title_placeholders"] = {"name": discovery_info["label"]}
+        # The card has room for what it is and where, not for the whole label.
+        self.context["title_placeholders"] = {
+            "name": f"{discovery_info['model']} ({discovery_info[CONF_HOST]})"
+        }
         return await self.async_step_offered_confirm()
 
     async def async_step_offered_confirm(
@@ -1452,6 +1570,11 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         diagnosis; a Logger's, never measured, only its diagnosis.
         """
         device = self._unit_247[key]
+        # By its connection too: an entry moved by *Reconfigure* keeps the
+        # unique id of the place it was first found.
+        self._async_abort_entries_match(
+            {key: device[key] for key in (CONF_KIND, CONF_HOST, CONF_PORT)}
+        )
         unique_id = f"{device[CONF_KIND]}-{device[CONF_HOST]}-{device[CONF_PORT]}"
         await self._async_take_unique_id(unique_id)
         self._abort_if_unique_id_configured()
@@ -1550,27 +1673,9 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                     # device, and reporting it as this address's identity
                     # would be wrong.
                     break
-                hostname = await async_hostname(host)
-                # Asked after the identity read, never before: an ARP entry
-                # exists only once this machine has talked to the address.
-                # `network_records.py` asks it the same way for the diagnosis.
-                mac_prefix = await async_mac_prefix(host)
-                code = inverter.device_type_code
-                found[host] = {
-                    CONF_HOST: host,
-                    CONF_PORT: port,
-                    CONF_UNIT_ID: unit_id,
-                    "serial": serial,
-                    "model": _model_of(inverter),
-                    "kind": _kind_data(code),
-                    "hostname": hostname,
-                    "mac_prefix": mac_prefix,
-                    "direct": direct,
-                    "battery": battery,
-                    # Rebuilt by `_described`, which is the only place that
-                    # knows whether this address shares a serial with another.
-                    "label": "",
-                }
+                found[host] = await _async_inverter_row(
+                    inverter, host, port, unit_id, direct=direct, battery=battery
+                )
                 break
         local = await _async_local_addresses(self.hass)
         return _described(found, local, texts=await flow_texts(self))
@@ -1578,54 +1683,83 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Take the connection details from the user."""
+        """Take the connection details from the user, and add what is there.
+
+        Unit 247 is asked at the same place, after the inverter and never
+        beside it: an iHomeManager takes one connection per port. Asked even
+        where an inverter answered, because an iHomeManager may pass on the
+        one behind it, and then the owner says which of the two they meant --
+        before the inverter is claimed, or an entry it already has would be
+        offered a move to the iHomeManager's address.
+        """
         errors: dict[str, str] = {}
         # The description ends in `{error}`, so it must be present on the
         # first showing too, or the frontend prints a formatjs error instead.
         placeholders: dict[str, str] = {"error": ""}
 
         if user_input is not None:
+            host, port = user_input[CONF_HOST], user_input[CONF_PORT]
+            unit_id = user_input[CONF_UNIT_ID]
+            inverter = None
+            direct = battery = None
             try:
-                inverter, direct, _battery = await _async_probe(
-                    self.hass,
-                    user_input[CONF_HOST],
-                    user_input[CONF_PORT],
-                    user_input[CONF_UNIT_ID],
+                inverter, direct, battery = await _async_probe(
+                    self.hass, host, port, unit_id
                 )
             except (ModbusError, HomeAssistantError) as err:
                 errors["base"] = "cannot_connect"
                 placeholders["error"] = str(err)
             else:
-                serial = inverter.serial_number
                 code = inverter.device_type_code
-                if serial is None:
+                if inverter.serial_number is None:
                     errors["base"] = "no_serial_number"
                 elif _model_of(inverter) is None:
                     errors["base"] = "unrecognized_inverter"
                     placeholders["code"] = (
                         "unknown" if code is None else f"0x{code:04X}"
                     )
-                elif (
+            tls = port == WALLBOX_TLS_PORT
+            who = await _async_probe_unit_247(self.hass, host, port, tls=tls)
+            if who is not None:
+                texts = await flow_texts(self)
+                key = f"{host}:{port}"
+                self._unit_247 = {
+                    key: await _async_unit_247_row(
+                        who, host, port, tls=tls, texts=texts
+                    )
+                }
+                if inverter is None or errors:
+                    return await self._async_add_unit_247(key)
+                row = await _async_inverter_row(
+                    inverter, host, port, unit_id, direct=direct, battery=battery
+                )
+                local = await _async_local_addresses(self.hass)
+                self._found = _described({host: row}, local, texts=texts)
+                self._wallboxes = {}
+                return await self.async_step_pick()
+            if inverter is not None and not errors:
+                serial = inverter.serial_number
+                assert serial is not None
+                if (
                     claimed := await self._async_claim(serial, user_input, direct)
                 ) is not None:
                     return claimed
-                else:
-                    self._data = {**user_input, **_kind_data(code)}
-                    self._title = _model_of(inverter) or DEFAULT_NAME
-                    # `_found` is what the later steps read about this
-                    # address, so a typed one carries the probe's findings as
-                    # a searched one does.
-                    self._found = {
-                        user_input[CONF_HOST]: {
-                            CONF_HOST: user_input[CONF_HOST],
-                            CONF_PORT: user_input[CONF_PORT],
-                            CONF_UNIT_ID: user_input[CONF_UNIT_ID],
-                            "serial": serial,
-                            "model": _model_of(inverter),
-                            "direct": direct,
-                        }
+                self._data = {**user_input, **_kind_data(inverter.device_type_code)}
+                self._title = _model_of(inverter) or DEFAULT_NAME
+                # `_found` is what the later steps read about this address, so
+                # a typed one carries the probe's findings as a searched one
+                # does.
+                self._found = {
+                    host: {
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_UNIT_ID: unit_id,
+                        "serial": serial,
+                        "model": _model_of(inverter),
+                        "direct": direct,
                     }
-                    return await self.async_step_entity_ids()
+                }
+                return await self.async_step_cluster()
 
         return self.async_show_form(
             step_id="manual",
@@ -1656,10 +1790,29 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         # to one -- and the claim at setup reads it as "claim nothing".
         slot = await async_resolve_legacy_slot(self.hass, self.unique_id)
         self._data[CONF_LEGACY_SLOT] = slot
+        proven = await async_measured_slot(self.hass, self.unique_id) is not None
+        if (
+            slot == ""
+            and not proven
+            and self._others > 1
+            and (self._role == ROLE_SLAVE or async_plain_slot_taken(self.hass))
+        ):
+            # One set of old ids and two inverters. They were the master's,
+            # or the other inverter has them already: either way this one has
+            # nothing to take over, and asking would offer it their history.
+            self._data[CONF_LEGACY_SLOT] = None
+            return self._async_create(ENTITY_IDS_NEW)
         if slot is None:
             return await self.async_step_slot_unknown()
         asked = await async_ask_entity_ids(
-            self, step_id="entity_ids", slot=slot, user_input=user_input
+            self,
+            step_id="entity_ids",
+            slot=slot,
+            name=self._title,
+            # Beside another inverter, an unproven slot is the owner's to
+            # decide, and no answer is suggested.
+            sure=proven or self._others < 2,
+            user_input=user_input,
         )
         if isinstance(asked, str):
             return self._async_create(asked)
@@ -1680,6 +1833,106 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="slot_unknown", data_schema=probatio.Schema({})
         )
+
+    async def async_step_cluster(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask which inverters are a cluster's master and slaves.
+
+        Asked because only the owner knows it for certain: a WiNet-S hides the
+        device address that tells a slave, and no register names the cluster.
+        Asked once for every inverter the search found or that is set up, and
+        only where there are two; the next one set up finds the answer.
+        """
+        assert self.unique_id is not None
+        if self._data.get(CONF_KIND) is not None:
+            return await self.async_step_name()
+        labels, units = self._cluster_candidates()
+        # An inverter typed in by its address needs a name of its own too,
+        # beside one of the same model.
+        self._others = max(self._others, len(labels))
+        if (known := cluster.known_answer(self.hass, self.unique_id)) is not None:
+            self._cluster = known
+            self._role_from_cluster()
+            return await self.async_step_name()
+        if len(labels) < 2:
+            return await self.async_step_name()
+
+        errors: dict[str, str] = {}
+        master, slaves = cluster.suggestion(units)
+        if user_input is not None:
+            master = user_input.get(CLUSTER_MASTER)
+            slaves = user_input.get(CLUSTER_SLAVES, [])
+            if (problem := cluster.problem(master, slaves)) is None:
+                self._cluster = cluster.record(master, slaves, labels)
+                self._role_from_cluster()
+                return await self.async_step_name()
+            errors["base"] = problem
+        return self.async_show_form(
+            step_id="cluster",
+            data_schema=probatio.Schema(cluster_fields(labels, master, slaves)),
+            errors=errors,
+            description_placeholders={"count": str(len(labels))},
+            last_step=False,
+        )
+
+    async def async_step_import(self, answer: cluster.Record) -> ConfigFlowResult:
+        """Create the Site of a cluster the owner named (`cluster.async_store`).
+
+        From the answer alone, with nothing to show: the question was put in
+        an inverter's setup or options. The answer again, for the same
+        master, has its Site already.
+        """
+        if any(
+            site.options[CONF_CLUSTER][CLUSTER_MASTER] == answer[CLUSTER_MASTER]
+            for site in cluster.site_entries(self.hass)
+        ):
+            return self.async_abort(reason="already_configured")
+        texts = await flow_texts(self)
+        return self.async_create_entry(
+            title=texts("site_title"),
+            data={CONF_KIND: KIND_SITE},
+            options={CONF_CLUSTER: answer},
+        )
+
+    def _cluster_candidates(self) -> tuple[dict[str, str], dict[str, int]]:
+        """Return a label and the highest device address seen, by serial.
+
+        By name, address and serial: two of one model read alike without. An
+        inverter answers at
+        two addresses where it has a dongle; only its own port gives its real
+        device address, which is never below the dongle's 1.
+        """
+        labels: dict[str, str] = {}
+        units: dict[str, int] = {}
+        for entry in self._found.values():
+            if entry.get("kind"):
+                continue
+            serial = entry["serial"]
+            labels.setdefault(
+                serial,
+                cluster.label(
+                    entry.get("model") or self._title,
+                    entry[CONF_HOST],
+                    serial,
+                    entry.get("role_note"),
+                ),
+            )
+            units[serial] = max(units.get(serial, 0), int(entry[CONF_UNIT_ID]))
+        for serial, configured in cluster.hybrid_entries(self.hass).items():
+            labels[serial] = cluster.entry_label(self.hass, configured)
+            units[serial] = max(units.get(serial, 0), cluster.unit_of(configured))
+        return labels, units
+
+    def _role_from_cluster(self) -> None:
+        """Take the role the suggested name carries from the owner's answer."""
+        assert self._cluster is not None
+        if self.unique_id == self._cluster[CLUSTER_MASTER]:
+            self._role = ROLE_MASTER
+        elif self.unique_id in self._cluster[CLUSTER_SLAVES]:
+            self._role = ROLE_SLAVE
+        else:
+            self._role = None
 
     async def async_step_name(
         self, user_input: dict[str, Any] | None = None
@@ -1741,12 +1994,49 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         It is a starting point and not an answer: two inverters in a cluster
         are genuinely "master" and "slave", and that is worth offering, but
         nothing on the wire knows which one is over the garage.
+
+        Numbered where an entry has the name already, as a second slave of
+        one model would: Home Assistant would append its `_2` to every id.
         """
+        name = self._title
         if self._role == ROLE_SLAVE:
-            return f"{self._title} slave"
-        if self._role == ROLE_MASTER:
-            return f"{self._title} master"
-        return self._title
+            name = f"{name} slave"
+        elif self._role == ROLE_MASTER:
+            name = f"{name} master"
+        taken = {slugify(entry.title) for entry in self._async_current_entries()}
+        number = 1
+        offered = name
+        while slugify(offered) in taken:
+            number += 1
+            offered = f"{name} {number}"
+        return offered
+
+    @callback
+    def _async_still_waiting(self) -> str:
+        """Name the devices a search found that are still to be added.
+
+        They are cards on the page behind this dialog, and nothing else in
+        it says that one of two inverters is not done yet.
+        """
+        names = sorted(
+            flow["context"]["title_placeholders"]["name"]
+            for flow in self.hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+            if flow["flow_id"] != self.flow_id
+            and flow["context"]["source"] == SOURCE_INTEGRATION_DISCOVERY
+            and flow["context"].get("unique_id") != self.unique_id
+            and "title_placeholders" in flow["context"]
+        )
+        if not names:
+            return ""
+        texts = async_cached_texts(self.hass)
+        return (
+            texts(
+                "waiting_one" if len(names) == 1 else "waiting_many",
+                names=", ".join(names),
+                count=len(names),
+            )
+            + "\n\n"
+        )
 
     def _async_create(self, entity_ids: str) -> ConfigFlowResult:
         """Create the entry with the id style already decided."""
@@ -1757,9 +2047,15 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         # never shown.
         if self._named:
             data[CONF_NAME] = self._title
+        options: dict[str, Any] = {}
+        if self._cluster is not None:
+            if self.unique_id not in cluster.members(self._cluster):
+                options[CONF_CLUSTER_ASKED] = self._cluster[CLUSTER_ASKED]
+            cluster.async_store(self.hass, self._cluster)
         return self.async_create_entry(
             title=self._title,
             data=data,
+            options=options,
             # The last screen of the wizard, and the only place left to say
             # what happens next -- including the ask for a reading. The
             # diagnosis is a button somebody has to find and press, and the
@@ -1770,6 +2066,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
             description="default",
             # hassfest refuses a URL inside a translation string.
             description_placeholders={
+                "waiting": self._async_still_waiting(),
                 "diagnosis_issue_url": DIAGNOSIS_ISSUE_URL,
                 "dashboard_url": DASHBOARD_GUIDE_URL,
                 "energy_dashboard_url": ENERGY_DASHBOARD_GUIDE_URL,
