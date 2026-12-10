@@ -56,6 +56,7 @@ from sungrow_modbus.discovery import (
     TIMEOUT,
     Identity,
     async_identify_unit_247_on,
+    async_port_open,
 )
 from sungrow_modbus.identity import STRING_INVERTER
 from sungrow_modbus.network_names import async_mac_prefix
@@ -63,11 +64,12 @@ from sungrow_modbus.string_inverter import model_for as string_inverter_model_fo
 from sungrow_modbus.wallbox import probe_units as wallbox_probe_units
 from sungrow_modbus.wallbox.device import SungrowWallbox
 
-from . import cluster, wifi_module
+from . import cluster, mac
 from .config_flow_schemas import (
     NOT_LISTED,
     STEP_USER_DATA_SCHEMA,
     UNIT_247_DATA_SCHEMA,
+    WALLBOX_DATA_SCHEMA,
     _described,
     _is_container_bridge,
     _scan_schema,
@@ -81,13 +83,13 @@ from .const import (
     CONF_CLUSTER_ASKED,
     CONF_DIAGNOSIS_TRANSPORT,
     CONF_ENTITY_IDS,
+    CONF_HOST_TYPED,
     CONF_KIND,
     CONF_LEGACY_SLOT,
     CONF_MODE,
     CONF_NETWORK,
     CONF_TLS,
     CONF_UNIT_ID,
-    CONF_WIFI_MODULE,
     DASHBOARD_GUIDE_URL,
     DEFAULT_NAME,
     DEFAULT_PORT,
@@ -124,9 +126,6 @@ _LOGGER = logging.getLogger(__name__)
 #: Flow context: the address a discovery offers, so a DHCP sighting and an
 #: mDNS record of one device make one offer, not two.
 CONTEXT_HOST = "discovered_host"
-
-#: The WiFi module step's one field: the inverter entry it belongs to.
-CONF_INVERTER = "inverter"
 
 
 async def _async_local_addresses(hass: HomeAssistant) -> frozenset[str]:
@@ -439,9 +438,6 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         #: What an mDNS record announced: host, kind, model and the serial it
         #: named, if any. A hint until the device answers over Modbus.
         self._discovered: dict[str, Any] = {}
-        #: A RAK WiFi module DHCP saw: host, MAC and hostname, until the owner
-        #: says which inverter it belongs to.
-        self._wifi_module: dict[str, Any] = {}
         #: What a search handed this flow to offer: one device it found and
         #: the owner did not pick (`_async_offer_the_rest`).
         self._offered: dict[str, Any] = {}
@@ -506,9 +502,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         entry = self._get_reconfigure_entry()
         if entry.data.get(CONF_KIND) == KIND_WALLBOX:
-            # Found again at another address, a wallbox's entry follows it
-            # by itself: the search updates the host of the same serial.
-            return self.async_abort(reason="wallbox_entry")
+            return await self.async_step_reconfigure_wallbox()
         if entry.data.get(CONF_KIND) in UNIT_247_KINDS:
             return await self.async_step_reconfigure_unit_247()
         if entry.data.get(CONF_KIND) == KIND_SITE:
@@ -604,6 +598,48 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                 "title": entry.title,
                 "host": entry.data[CONF_HOST],
                 "port": str(entry.data[CONF_PORT]),
+            },
+        )
+
+    async def async_step_reconfigure_wallbox(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Point a wallbox's entry at another of its addresses.
+
+        Its serial has to be the entry's. From here on the address is the
+        owner's choice (`CONF_HOST_TYPED`), also where it is the one the
+        entry already uses.
+        """
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST]
+            data = {**entry.data, CONF_HOST: host, CONF_HOST_TYPED: True}
+            if host == entry.data[CONF_HOST]:
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                return self.async_abort(reason="connection_unchanged")
+            wallbox = await _async_probe_wallbox(self.hass, host)
+            if wallbox is not None:
+                placeholders = {"title": entry.title}
+                if wallbox[1] != entry.unique_id:
+                    return self.async_abort(
+                        reason="wrong_wallbox", description_placeholders=placeholders
+                    )
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(
+                    reason="connection_moved", description_placeholders=placeholders
+                )
+            errors["base"] = "wallbox_not_there"
+        return self.async_show_form(
+            step_id="reconfigure_wallbox",
+            data_schema=self.add_suggested_values_to_schema(
+                WALLBOX_DATA_SCHEMA, user_input or entry.data
+            ),
+            errors=errors,
+            description_placeholders={
+                "title": entry.title,
+                "host": entry.data[CONF_HOST],
             },
         )
 
@@ -726,11 +762,16 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         self.context[CONTEXT_HOST] = host  # type: ignore[literal-required]
         if named.serial:
             await self.async_set_unique_id(named.serial)
-            # A wallbox's entry is its own address, so it follows a new one.
-            # An inverter's may be its LAN port while the dongle announces
-            # it: never moved from here, only left alone.
+            # A wallbox's entry is its own address, so it follows a new one,
+            # unless its owner typed the address: one on LAN and WLAN may
+            # announce the other. An inverter's may be its LAN port while the
+            # dongle announces it: never moved from here, only left alone.
+            follows = advert.kind == "wallbox" and not any(
+                entry.unique_id == named.serial and entry.data.get(CONF_HOST_TYPED)
+                for entry in self._async_current_entries()
+            )
             self._abort_if_unique_id_configured(
-                updates={CONF_HOST: host} if advert.kind == "wallbox" else None
+                updates={CONF_HOST: host} if follows else None
             )
         model = named.model or (
             "Sungrow wallbox" if advert.kind == "wallbox" else DEFAULT_NAME
@@ -756,24 +797,17 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_dhcp(
         self, discovery_info: DhcpServiceInfo
     ) -> ConfigFlowResult:
-        """Offer a Sungrow network port, or link a RAK WiFi module, seen by DHCP.
+        """Offer a Sungrow network port seen by DHCP.
 
-        A Sungrow port (`wifi_module.SUNGROW_MAC_PREFIX`) is offered as the
-        zeroconf step offers a dongle: nothing read until the owner confirms,
-        anything set up at that address left alone, and identified over
-        Modbus once confirmed. An inverter's own LAN port announces nothing
-        over mDNS, so this is how Home Assistant notices one by itself -- if
-        it asks the router for its address; a fixed address is never seen.
-
-        A RAK WiFi module is not a Modbus device; the owner is asked which
-        inverter it is plugged into (`async_step_wifi_module`).
+        A Sungrow port (`mac.SUNGROW_MAC_PREFIX`) is offered as the zeroconf
+        step offers a dongle: nothing read until the owner confirms, anything
+        set up at that address left alone, and identified over Modbus once
+        confirmed. An inverter's own LAN port announces nothing over mDNS, so
+        this is how Home Assistant notices one by itself -- if it asks the
+        router for its address; a fixed address is never seen.
         """
         host = discovery_info.ip
-        if wifi_module.is_rak_module(discovery_info.hostname):
-            return await self._async_wifi_module_seen(
-                host, discovery_info.macaddress, discovery_info.hostname
-            )
-        if not wifi_module.is_sungrow_mac(discovery_info.macaddress):
+        if not mac.is_sungrow_mac(discovery_info.macaddress):
             return self.async_abort(reason="not_supported")
         self._async_abort_entries_match({CONF_HOST: host})
         for flow in self._async_in_progress(include_uninitialized=True):
@@ -805,91 +839,6 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                 step_id="dhcp_confirm", description_placeholders={"host": host}
             )
         return await self._async_identify_discovered(host)
-
-    async def _async_wifi_module_seen(
-        self, host: str, mac: str, hostname: str
-    ) -> ConfigFlowResult:
-        """Follow a linked module to its new address, or ask whom a new one serves."""
-        await self.async_set_unique_id(
-            f"{wifi_module.IDENTIFIER_PREFIX}{dr.format_mac(mac)}"
-        )
-        self._abort_if_unique_id_configured()
-        entries = self._async_current_entries(include_ignore=False)
-        if (linked := wifi_module.linked_to(entries, mac)) is not None:
-            module = linked.data[CONF_WIFI_MODULE]
-            if module.get(CONF_HOST) != host:
-                # The device page's link follows; nothing reloads.
-                self.hass.config_entries.async_update_entry(
-                    linked,
-                    data={**linked.data, CONF_WIFI_MODULE: {**module, CONF_HOST: host}},
-                )
-                wifi_module.async_refresh(self.hass, linked)
-            return self.async_abort(reason="already_configured")
-        if not wifi_module.inverter_entries(entries):
-            return self.async_abort(
-                reason="wifi_module_no_inverter",
-                description_placeholders={"host": host},
-            )
-        self._wifi_module = {
-            CONF_HOST: host,
-            wifi_module.MAC: dr.format_mac(mac),
-            wifi_module.HOSTNAME: hostname,
-        }
-        self.context["title_placeholders"] = {"name": f"WiFi module ({host})"}
-        return await self.async_step_wifi_module()
-
-    async def async_step_wifi_module(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Ask which inverter a RAK WiFi module is plugged into, and link it there.
-
-        Only the owner knows: the inverter does not report the module over
-        Modbus. Linking stores it on that inverter's entry and shows the module
-        under the inverter, with a link to its web page; nothing reloads.
-        Closing the dialog links nothing; *Ignore* stops the offer.
-        """
-        module = self._wifi_module
-        inverters = wifi_module.inverter_entries(
-            self._async_current_entries(include_ignore=False)
-        )
-        if user_input is not None:
-            entry = next(
-                (e for e in inverters if e.entry_id == user_input[CONF_INVERTER]),
-                None,
-            )
-            if entry is None:
-                return self.async_abort(reason="not_supported")
-            self.hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_WIFI_MODULE: module}
-            )
-            wifi_module.async_refresh(self.hass, entry)
-            return self.async_abort(
-                reason="wifi_module_linked",
-                description_placeholders={"title": entry.title},
-            )
-        return self.async_show_form(
-            step_id="wifi_module",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(
-                        CONF_INVERTER, default=inverters[0].entry_id
-                    ): SelectSelector(
-                        SelectSelectorConfig(
-                            options=[
-                                SelectOptionDict(value=e.entry_id, label=e.title)
-                                for e in inverters
-                            ],
-                            mode=SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            ),
-            description_placeholders={
-                "host": module[CONF_HOST],
-                "hostname": module[wifi_module.HOSTNAME],
-                "url": wifi_module.web_page(module),
-            },
-        )
 
     async def async_step_discovery_confirm(
         self, user_input: dict[str, Any] | None = None
@@ -1538,7 +1487,17 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         self._found = {key: offer}
         return await self.async_step_pick({CONF_HOST: key})
 
-    async def _async_add_wallbox(self, host: str) -> ConfigFlowResult:
+    async def _async_wallbox_at(self, host: str) -> ConfigFlowResult | None:
+        """Add the wallbox at a typed address, or None where none answers there."""
+        if (wallbox := await _async_probe_wallbox(self.hass, host)) is None:
+            return None
+        model, serial = wallbox
+        self._wallboxes = {host: {"model": model, "serial": serial}}
+        return await self._async_add_wallbox(host, typed=True)
+
+    async def _async_add_wallbox(
+        self, host: str, *, typed: bool = False
+    ) -> ConfigFlowResult:
         """Create an entry for a wallbox found at its own address.
 
         Identified by its **own** serial, because there is no inverter here
@@ -1550,7 +1509,8 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         wallbox = self._wallboxes[host]
         await self._async_take_unique_id(wallbox["serial"])
-        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        chosen = {CONF_HOST_TYPED: True} if typed else {}
+        self._abort_if_unique_id_configured(updates={CONF_HOST: host, **chosen})
         return self.async_create_entry(
             title=wallbox["model"],
             data={
@@ -1558,6 +1518,7 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_PORT: WALLBOX_TLS_PORT,
                 CONF_UNIT_ID: WALLBOX_TLS_UNIT,
                 CONF_KIND: KIND_WALLBOX,
+                **chosen,
             },
         )
 
@@ -1685,12 +1646,10 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Take the connection details from the user, and add what is there.
 
-        Unit 247 is asked at the same place, after the inverter and never
-        beside it: an iHomeManager takes one connection per port. Asked even
-        where an inverter answered, because an iHomeManager may pass on the
-        one behind it, and then the owner says which of the two they meant --
-        before the inverter is claimed, or an entry it already has would be
-        offered a move to the iHomeManager's address.
+        The typed port first, and only where nothing answers on it the other
+        ports a Sungrow device may serve, so that the address alone is enough.
+        An answer that cannot be used ends it: its error says more than the
+        next port would.
         """
         errors: dict[str, str] = {}
         # The description ends in `{error}`, so it must be present on the
@@ -1698,10 +1657,80 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
         placeholders: dict[str, str] = {"error": ""}
 
         if user_input is not None:
-            host, port = user_input[CONF_HOST], user_input[CONF_PORT]
-            unit_id = user_input[CONF_UNIT_ID]
-            inverter = None
-            direct = battery = None
+            added = await self._async_add_typed(user_input, errors, placeholders)
+            if added is None and errors["base"] == "cannot_connect":
+                added = await self._async_add_at_other_ports(user_input)
+            if added is not None:
+                return added
+
+        return self.async_show_form(
+            step_id="manual",
+            data_schema=STEP_USER_DATA_SCHEMA,
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def _async_add_at_other_ports(
+        self, typed: dict[str, Any]
+    ) -> ConfigFlowResult | None:
+        """Add what answers at the typed address on a port nobody typed, or None.
+
+        The search's ports and its division of them: an inverter is asked for
+        on `SCAN_PORTS`, unit 247 on every plain port. Only where a connection
+        opens, because a closed port costs a second and a Modbus request to it
+        ten.
+
+        516 comes last, and the wallbox is asked there without that look: it
+        refuses connections in quick succession.
+        """
+        host, typed_port = typed[CONF_HOST], typed[CONF_PORT]
+        for port in SWEEP_PORTS:
+            if port in (typed_port, WALLBOX_TLS_PORT):
+                continue
+            if await async_port_open(host, port) and (
+                added := await self._async_add_typed(
+                    {**typed, CONF_PORT: port}, {}, {}, ask_inverter=port in SCAN_PORTS
+                )
+            ):
+                return added
+        if typed_port == WALLBOX_TLS_PORT:
+            return None
+        if (added := await self._async_wallbox_at(host)) is not None:
+            return added
+        if not await async_port_open(host, WALLBOX_TLS_PORT):
+            return None
+        return await self._async_add_typed(
+            {**typed, CONF_PORT: WALLBOX_TLS_PORT}, {}, {}, ask_inverter=False
+        )
+
+    async def _async_add_typed(
+        self,
+        typed: dict[str, Any],
+        errors: dict[str, str],
+        placeholders: dict[str, str],
+        *,
+        ask_inverter: bool = True,
+    ) -> ConfigFlowResult | None:
+        """Add what answers at one address and port, or say why not in `errors`.
+
+        Unit 247 is asked at the same place, after the inverter and never
+        beside it: an iHomeManager takes one connection per port. Asked even
+        where an inverter answered, because an iHomeManager may pass on the
+        one behind it, and then the owner says which of the two they meant --
+        before the inverter is claimed, or an entry it already has would be
+        offered a move to the iHomeManager's address.
+
+        On 516 a wallbox is asked for first, because it refuses connections in
+        quick succession.
+        """
+        host, port = typed[CONF_HOST], typed[CONF_PORT]
+        unit_id = typed[CONF_UNIT_ID]
+        tls = port == WALLBOX_TLS_PORT
+        inverter = None
+        direct = battery = None
+        if ask_inverter:
+            if tls and (added := await self._async_wallbox_at(host)) is not None:
+                return added
             try:
                 inverter, direct, battery = await _async_probe(
                     self.hass, host, port, unit_id
@@ -1718,55 +1747,43 @@ class SungrowConfigFlow(ConfigFlow, domain=DOMAIN):
                     placeholders["code"] = (
                         "unknown" if code is None else f"0x{code:04X}"
                     )
-            tls = port == WALLBOX_TLS_PORT
-            who = await _async_probe_unit_247(self.hass, host, port, tls=tls)
-            if who is not None:
-                texts = await flow_texts(self)
-                key = f"{host}:{port}"
-                self._unit_247 = {
-                    key: await _async_unit_247_row(
-                        who, host, port, tls=tls, texts=texts
-                    )
-                }
-                if inverter is None or errors:
-                    return await self._async_add_unit_247(key)
-                row = await _async_inverter_row(
-                    inverter, host, port, unit_id, direct=direct, battery=battery
-                )
-                local = await _async_local_addresses(self.hass)
-                self._found = _described({host: row}, local, texts=texts)
-                self._wallboxes = {}
-                return await self.async_step_pick()
-            if inverter is not None and not errors:
-                serial = inverter.serial_number
-                assert serial is not None
-                if (
-                    claimed := await self._async_claim(serial, user_input, direct)
-                ) is not None:
-                    return claimed
-                self._data = {**user_input, **_kind_data(inverter.device_type_code)}
-                self._title = _model_of(inverter) or DEFAULT_NAME
-                # `_found` is what the later steps read about this address, so
-                # a typed one carries the probe's findings as a searched one
-                # does.
-                self._found = {
-                    host: {
-                        CONF_HOST: host,
-                        CONF_PORT: port,
-                        CONF_UNIT_ID: unit_id,
-                        "serial": serial,
-                        "model": _model_of(inverter),
-                        "direct": direct,
-                    }
-                }
-                return await self.async_step_cluster()
-
-        return self.async_show_form(
-            step_id="manual",
-            data_schema=STEP_USER_DATA_SCHEMA,
-            errors=errors,
-            description_placeholders=placeholders,
-        )
+        who = await _async_probe_unit_247(self.hass, host, port, tls=tls)
+        if who is not None:
+            texts = await flow_texts(self)
+            key = f"{host}:{port}"
+            self._unit_247 = {
+                key: await _async_unit_247_row(who, host, port, tls=tls, texts=texts)
+            }
+            if inverter is None or errors:
+                return await self._async_add_unit_247(key)
+            row = await _async_inverter_row(
+                inverter, host, port, unit_id, direct=direct, battery=battery
+            )
+            local = await _async_local_addresses(self.hass)
+            self._found = _described({host: row}, local, texts=texts)
+            self._wallboxes = {}
+            return await self.async_step_pick()
+        if inverter is None or errors:
+            return None
+        serial = inverter.serial_number
+        assert serial is not None
+        if (claimed := await self._async_claim(serial, typed, direct)) is not None:
+            return claimed
+        self._data = {**typed, **_kind_data(inverter.device_type_code)}
+        self._title = _model_of(inverter) or DEFAULT_NAME
+        # `_found` is what the later steps read about this address, so a typed
+        # one carries the probe's findings as a searched one does.
+        self._found = {
+            host: {
+                CONF_HOST: host,
+                CONF_PORT: port,
+                CONF_UNIT_ID: unit_id,
+                "serial": serial,
+                "model": _model_of(inverter),
+                "direct": direct,
+            }
+        }
+        return await self.async_step_cluster()
 
     async def async_step_entity_ids(
         self, user_input: dict[str, Any] | None = None

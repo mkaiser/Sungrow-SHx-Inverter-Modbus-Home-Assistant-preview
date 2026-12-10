@@ -8,11 +8,9 @@
       "connection_unchanged": "That is the connection this entry already uses. Nothing was changed.",
       "not_identified": "The device at {host} did not answer as a Sungrow device over Modbus. A Sungrow accepts very few Modbus connections: if another integration, a second Home Assistant or the YAML package is still polling it, stop that and try again, or use **Add integration → Search my network**.",
       "not_supported": "This announcement does not name a Sungrow device that can be set up from it. A WiNet-S naming no inverter behind it has nothing to add.",
-      "wallbox_entry": "This is a wallbox read at its own address, and its address is not changed here: to follow it to a new address, search your network again and pick it; the entry finds it by its serial. Its capability test and diagnosis settings are under **Configure**.",
-      "wifi_module_linked": "The WiFi module is now shown on **{title}**'s device page, with a link to its web page.",
-      "wifi_module_no_inverter": "A RAK WiFi module is on your network at {host}, but no Sungrow inverter is set up yet to link it to. Set up the inverter first; the module is offered again when Home Assistant next sees it.",
       "wrong_device": "That address answers as a different inverter ({model}), not the one behind “{title}”. Nothing was changed. Each inverter keeps its own entry; to add that one, use Add integration.",
-      "site_entry": "A *Site* has no connection of its own: it adds up the inverters beside it. Which ones is under **Configure**."
+      "site_entry": "A *Site* has no connection of its own: it adds up the inverters beside it. Which ones is under **Configure**.",
+      "wrong_wallbox": "That address answers as a different wallbox, not the one behind “{title}”. Nothing was changed. Each wallbox keeps its own entry; to add that one, use Add integration."
     },
     "error": {
       "cannot_connect": "Failed to connect: {error}",
@@ -24,7 +22,8 @@
       "cluster_no_master": "Slaves are picked but no master. Pick the inverter the grid meter is wired to, or empty both fields.",
       "cluster_no_slave": "A master is picked but no slave. Pick every inverter that follows it, or empty both fields.",
       "cluster_master_is_slave": "One inverter is picked as master and as slave. It can only be one of them.",
-      "unit_247_not_there": "No device of this entry's kind answered there, so nothing was changed. An iHomeManager takes one connection per port: if another program holds this one, try another of its ports (502, 503 or 504)."
+      "unit_247_not_there": "No device of this entry's kind answered there, so nothing was changed. An iHomeManager takes one connection per port: if another program holds this one, try another of its ports (502, 503 or 504).",
+      "wallbox_not_there": "No wallbox answered there, so nothing was changed. A wallbox takes very few connections: if another program reads it, stop that and try again in two minutes."
     },
     "step": {
       "entity_ids": {
@@ -51,7 +50,7 @@
       },
       "manual": {
         "title": "The device's address",
-        "description": "The inverter's IP address, and the Modbus TCP port and device address it answers on. The defaults are right for almost every installation: port 502, device address 1.\n\nAn iHomeManager or a Sungrow Logger is added here too, at its own address and port; leave the device address as it is.\n\nIf the inverter is behind a WiNet-S dongle, this is the dongle's address rather than the inverter's own. Give the address a reservation in your router first. If it moves anyway, **Reconfigure** on the entry points it at the new one.{error}",
+        "description": "The inverter's IP address, and the Modbus TCP port and device address it answers on. The defaults are right for almost every installation: port 502, device address 1.\n\nAn iHomeManager, a Sungrow Logger or a wallbox with an address of its own is added here too: its address is enough. If nothing answers on the port given here, the other ports a Sungrow device uses are tried, which can take up to a minute.\n\nIf the inverter is behind a WiNet-S dongle, this is the dongle's address rather than the inverter's own. Give the address a reservation in your router first. If it moves anyway, **Reconfigure** on the entry points it at the new one.{error}",
         "data": {
           "host": "IP address or hostname",
           "port": "Port",
@@ -141,13 +140,6 @@
         "title": "Sungrow device found",
         "description": "A device with Sungrow's network address prefix asked your router for an address: **{host}**. An inverter's own LAN port and a WiNet-S look like this.\n\nSetting it up first asks the device over Modbus what it is: the sighting is only a hint. If the YAML package or another integration is still polling it, stop that first."
       },
-      "wifi_module": {
-        "title": "WiFi module found",
-        "description": "A RAK WiFi module, **{hostname}**, is on your network at **{host}**. It is the WiFi stick some Sungrow inverters carry, and it is not a Modbus device: it cannot be set up on its own, and the inverter does not say whether it carries one.\n\nIf it is plugged into one of your inverters, pick that inverter: its device page then shows the module, with a link to the module's web page ({url}, behind the module's own login). To link nothing, close this dialog; **Ignore** stops this offer.",
-        "data": {
-          "inverter": "Inverter it is plugged into"
-        }
-      },
       "reconfigure_unit_247": {
         "title": "Change the connection",
         "description": "**{title}** is read at **{host}**, port **{port}**. Give the **same** device's new address or port.\n\nThe device reports no serial number, so only its kind is checked there, not that it is the same one. Entity IDs, history and settings stay as they are.",
@@ -158,6 +150,16 @@
         "data_description": {
           "host": "As your router lists it.",
           "port": "An iHomeManager answers on 502, 503 or 504; a Sungrow Logger on 502 to 505, or on 516."
+        }
+      },
+      "reconfigure_wallbox": {
+        "title": "Change the wallbox's address",
+        "description": "**{title}** is read at **{host}**. Give another address of the **same** wallbox, such as its LAN address instead of its WLAN one; its serial number is checked there.\n\nThe entry then stays at the address you give, even if the wallbox announces another one. Entity IDs, history and settings stay as they are.",
+        "data": {
+          "host": "IP address or hostname"
+        },
+        "data_description": {
+          "host": "As your router lists it. Reserve it in the router first."
         }
       }
     },
@@ -2402,7 +2404,7 @@
       },
       "wallbox": {
         "title": "Wallbox settings",
-        "description": "A wallbox read at its own address. To follow it to a new address, search your network again and pick it; the entry finds it by its serial.",
+        "description": "A wallbox read at its own address. If it moves, or has a better address, **Reconfigure** on the entry points it there.",
         "sections": {
           "capability_test": {
             "name": "What the wallbox capability test may do",
@@ -2485,7 +2487,7 @@
     "error": {
       "nothing_left_to_poll": "Every group is set to never, which would leave the integration with nothing to read and no entities at all. Leave at least one group with an interval.",
       "legacy_package_still_loaded": "The YAML package is still running, so its entities still hold their IDs. Remove `modbus_sungrow.yaml` from your configuration, restart Home Assistant and try again.",
-      "legacy_slot_unknown": "Home Assistant cannot tell that the old IDs were this inverter's: another inverter here has them already, or the YAML package ran for more than one. Put the YAML package back for one restart, so this inverter's serial is recorded, then remove it, restart again and come back here.",
+      "legacy_slot_unknown": "Home Assistant cannot tell that the old IDs were this inverter's: another inverter here has them already, the YAML package ran for more than one, or this one is a slave and they were its master's. Put the YAML package back for one restart, so this inverter's serial is recorded, then remove it, restart again and come back here.",
       "wallbox_standalone_and_managed": "This wallbox is declared as one no inverter manages, and an inverter is named as managing it. Answer one of the two.",
       "cluster_no_master": "Slaves are picked but no master. Pick the inverter the grid meter is wired to, or empty both fields.",
       "cluster_no_slave": "A master is picked but no slave. Pick every inverter that follows it. If none does, there is nothing to add up.",
