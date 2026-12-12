@@ -49,6 +49,7 @@ from sungrow_modbus import (
 from sungrow_modbus.addresses import DIRECT_ONLY_PROBE
 from sungrow_modbus.battery import probe_units
 from sungrow_modbus.battery.device import SungrowBattery
+from sungrow_modbus.device import RefusalMemory
 from sungrow_modbus.diagnosis_document import stand_in
 from sungrow_modbus.hybrid_inverter.capabilities import with_sungrow_battery
 from sungrow_modbus.string_inverter import TIER_COMPONENTS as STRING_INVERTER_TIERS
@@ -182,7 +183,7 @@ WALLBOX_PLATFORMS: list[Platform] = [
 
 
 #: What a Site entry sets up: its sums.
-SITE_PLATFORMS: list[Platform] = [Platform.SENSOR]
+SITE_PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.SELECT, Platform.SENSOR]
 
 
 def _platforms(entry: SungrowConfigEntry) -> list[Platform]:
@@ -276,7 +277,7 @@ async def _async_connect(
         ModbusTcpParams(host=entry.data[CONF_HOST], port=entry.data[CONF_PORT]),
         entry.data[CONF_UNIT_ID],
     )
-    inverter = SungrowInverter(unit)
+    inverter = _polled(SungrowInverter(unit))
     # The owner's capacity, for the battery charge sensors alone. Changing it
     # reloads the entry, which is what brings a new value here.
     inverter.derived.capacity_override_kwh = entry.options.get(CONF_BATTERY_CAPACITY)
@@ -341,6 +342,17 @@ def _refuse_another_device(entry: SungrowConfigEntry, serial: str) -> None:
             "expected": stand_in(entry.unique_id),
         },
     )
+
+
+def _polled[DeviceT: RefusalMemory](device: DeviceT) -> DeviceT:
+    """Mark a device this entry polls: a block refused from the start is skipped.
+
+    A WiNet-S refuses some blocks on every poll, with 0x02, an answer; asking
+    again until the entry reloads only spends its few sessions
+    (`sungrow_modbus.device.RefusalMemory`). The coordinator logs it at debug.
+    """
+    device.skip_refused = True
+    return device
 
 
 async def _async_read_firmware(
@@ -486,7 +498,7 @@ async def _async_setup_string_inverter(
         ModbusTcpParams(host=entry.data[CONF_HOST], port=entry.data[CONF_PORT]),
         entry.data[CONF_UNIT_ID],
     )
-    inverter = SungrowStringInverter(unit, entry.data[CONF_UNIT_ID])
+    inverter = _polled(SungrowStringInverter(unit, entry.data[CONF_UNIT_ID]))
     await _async_read_identity(entry, inverter)
 
     intervals = {**DEFAULT_INTERVALS, **entry.options.get(CONF_INTERVALS, {})}
@@ -549,7 +561,7 @@ async def _async_setup_wallbox(hass: HomeAssistant, entry: SungrowConfigEntry) -
     coordinator = SungrowWallboxCoordinator(
         hass,
         entry,
-        SungrowWallbox(unit, WALLBOX_TLS_UNIT),
+        _polled(SungrowWallbox(unit, WALLBOX_TLS_UNIT)),
         None,
         timedelta(seconds=intervals.get("fast", DEFAULT_INTERVALS["fast"])),
     )
@@ -616,7 +628,7 @@ async def _async_read_ihomemanager(entry: SungrowConfigEntry, unit: Any) -> Any:
     """
     from sungrow_modbus.ihomemanager import SungrowIHomeManager
 
-    device = SungrowIHomeManager(unit)
+    device = _polled(SungrowIHomeManager(unit))
     try:
         await device.async_update_tier("slowest")
     except ModbusError as err:
@@ -756,6 +768,22 @@ async def _async_setup_site(hass: HomeAssistant, entry: SungrowConfigEntry) -> b
         async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, _check)
     )
     entry.async_on_unload(entry.add_update_listener(_async_site_changed))
+    # One diagnosis for the cluster, run by the members' own runners
+    # (`site_diagnosis.py`); it follows each member as it loads.
+    from . import site_diagnosis
+
+    diagnosis = site_diagnosis.site_diagnosis(hass, entry)
+
+    @callback
+    def _follow(_change: ConfigEntryChange, other: ConfigEntry) -> None:
+        if other.domain == DOMAIN and other.unique_id in diagnosis.serials():
+            diagnosis.async_follow()
+            diagnosis.async_notify()
+
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, _follow)
+    )
+    entry.async_on_unload(lambda: site_diagnosis.async_unload(hass, entry))
     await hass.config_entries.async_forward_entry_setups(entry, SITE_PLATFORMS)
     return True
 
@@ -883,7 +911,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> b
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_tell_managed_wallbox(hass, entry)
+    await _async_check_id_changes(hass, entry, serial, legacy_ids)
     return True
+
+
+async def _async_check_id_changes(
+    hass: HomeAssistant, entry: SungrowConfigEntry, serial: str, legacy_ids: bool
+) -> None:
+    """Raise the repair for ids that changed, after the platforms are up.
+
+    After, because a fresh setup's pairs are the ids its entities really got.
+    """
+    from . import id_changes
+
+    await id_changes.async_check(hass, entry)
+    if not legacy_ids:
+        await id_changes.async_check_fresh(
+            hass, entry, serial, stored_legacy_slot(entry)
+        )
 
 
 @callback
@@ -1100,7 +1145,7 @@ async def _async_battery(
         _LOGGER.debug("%s: no Sungrow battery pack on this endpoint", entry.title)
         return None, False, ()
 
-    battery = SungrowBattery(_unit_factory(hass, entry)(pack_unit), pack_unit)
+    battery = _polled(SungrowBattery(_unit_factory(hass, entry)(pack_unit), pack_unit))
     coordinator = SungrowBatteryCoordinator(
         hass,
         entry,
@@ -1199,7 +1244,7 @@ async def _async_wallbox(
         _LOGGER.debug("%s: no Sungrow wallbox on this endpoint", entry.title)
         return None, paired
 
-    device = SungrowWallbox(unit_for(wallbox_unit), wallbox_unit)
+    device = _polled(SungrowWallbox(unit_for(wallbox_unit), wallbox_unit))
     coordinator = SungrowWallboxCoordinator(
         hass,
         entry,
@@ -1464,6 +1509,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> 
     )
 
     await async_forget(hass, entry)
+    from .id_changes import async_remove as async_id_changes_remove
+
+    await async_id_changes_remove(hass, entry)
     await recording.RecordingRunner(
         hass, entry, recording.Source(kind="hybrid", devices=dict, read=None)
     ).async_remove()
