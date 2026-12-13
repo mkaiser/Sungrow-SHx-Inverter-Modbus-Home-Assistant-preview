@@ -809,6 +809,43 @@
       "ems_mode_selection_raw": {
         "name": "EMS mode selection code"
       },
+      "energybridge_breaker_trips": {
+        "name": "Breaker trips"
+      },
+      "energybridge_channel_1_forward_energy": {
+        "name": "Channel 1 forward energy"
+      },
+      "energybridge_channel_1_power": {
+        "name": "Channel 1 active power"
+      },
+      "energybridge_channel_1_reverse_energy": {
+        "name": "Channel 1 reverse energy"
+      },
+      "energybridge_channel_1_voltage": {
+        "name": "Channel 1 voltage"
+      },
+      "energybridge_channel_2_forward_energy": {
+        "name": "Channel 2 forward energy"
+      },
+      "energybridge_channel_2_power": {
+        "name": "Channel 2 active power"
+      },
+      "energybridge_channel_2_reverse_energy": {
+        "name": "Channel 2 reverse energy"
+      },
+      "energybridge_firmware_version": {
+        "name": "Firmware version"
+      },
+      "energybridge_frequency": {
+        "name": "Grid frequency"
+      },
+      "energybridge_switch_status": {
+        "name": "Switch status",
+        "state": {
+          "open": "Open",
+          "closed": "Closed"
+        }
+      },
       "export_from_pv_month_1": {
         "name": "Export from PV January"
       },
@@ -1894,6 +1931,12 @@
       }
     },
     "time": {
+      "ev_charger_window_end": {
+        "name": "Wallbox window end"
+      },
+      "ev_charger_window_start": {
+        "name": "Wallbox window start"
+      },
       "forced_charging_end_1": {
         "name": "Forced charging end 1"
       },
@@ -2102,6 +2145,10 @@
         "tier_fast": "Fast, {interval}: PV, grid, phase and battery power, alarms and the battery and EMS settings ({count} registers).",
         "tier_medium": "Medium, {interval}: battery level, temperatures, charge and discharge schedules, wallbox ({count} registers).",
         "tier_slowest": "Slowest, {interval}: energy counters, firmware and monthly and yearly totals ({count} registers).",
+        "tier_realtime_sg": "Realtime, {interval}: PV and AC power, MPPT 1 to 3, the phases, running state and the day's and total generation ({count} registers).",
+        "tier_fast_sg": "Fast, {interval}: the meter's grid power, house load, import and export ({count} registers).",
+        "tier_medium_sg": "Medium, {interval}: MPPT 4 to 12 and this month's generation ({count} registers).",
+        "tier_slowest_sg": "Slowest, {interval}: precise generation and grid frequency, the power limitation and start/stop state ({count} registers).",
         "connection_direct": "direct, no dongle",
         "connection_winet": "via WiNet-S",
         "connection_module": "via a communication module",
@@ -2514,7 +2561,7 @@
   "services": {
     "run_capability_test": {
       "name": "Run extended diagnosis",
-      "description": "Writes to every control this integration can write to, checks each one three ways and puts it back. Unlike the capability diagnosis, this CHANGES SETTINGS on the inverter: it limits the battery and the export, and it briefly forces a charge and a discharge. Everything is recorded before the first write and restored afterwards, and the run reports anything it could not put back. It exists because a wrong scale is invisible to a readback -- write 700 W, get 700 W back -- and only writing can find it. What it may do -- the restart, the export limit, the PV cut and the rest -- is set in the integration's options, each allowed until it is switched off there. On a string inverter it runs that inverter's own test.",
+      "description": "Writes to every control this integration can write to, checks each one three ways and puts it back. Unlike the capability diagnosis, this CHANGES SETTINGS on the inverter: it limits the battery and the export, and it briefly forces a charge and a discharge. Everything is recorded before the first write and restored afterwards, and the run reports anything it could not put back. It exists because a wrong scale is invisible to a readback -- write 700 W, get 700 W back -- and only writing can find it. What it may do -- the restart, the export limit, the PV cut and the rest -- is set in the integration's options, each allowed until it is switched off there. On any other device it runs that device's own test: a string inverter's, a wallbox's, an iHomeManager's, and on a Site every inverter's, one after another. A Logger has none.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -2528,7 +2575,7 @@
     },
     "run_diagnosis": {
       "name": "Run read-only diagnosis",
-      "description": "Reads this installation's registers and produces a document describing what answered, so support for it can be measured rather than guessed. Reads only; nothing is written to the inverter, and the serial number is replaced by a stand-in. The finished document arrives as a notification with a download link.",
+      "description": "Reads this installation's registers and produces a document describing what answered, so support for it can be measured rather than guessed. Reads only; nothing is written to the inverter, and the serial number is replaced by a stand-in. The finished document arrives as a notification with a download link. Any device can be chosen; on a Site it reads every inverter at once.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -2585,6 +2632,12 @@
     "not_on_string_inverter": {
       "message": "{title} is a string inverter. Starting, stopping and forced startup write to registers only a hybrid inverter has. A string inverter's own capability test is **Run extended diagnosis** without *Forced startup only*."
     },
+    "ev_charger_window_mode": {
+      "message": "The wallbox window is taken only in the user-defined charge mode; the inverter refuses it in any other. Set {mode_entity} to User defined first."
+    },
+    "ev_charger_window_invalid": {
+      "message": "A window of {start} to {end} cannot be set: the inverter's app sets the window in steps of 10 minutes, with the end at least an hour after the start and no later than midnight (00:00 as the end means midnight at the day's end). Only such a window has been watched to work."
+    },
     "ev_charger_user_current_mode": {
       "message": "The user-defined current is taken only in the user-defined charge mode; the inverter refuses it in any other. Set {mode_entity} to User defined first."
     },
@@ -2640,7 +2693,13 @@
       "message": "Error reading the {device}: {error}"
     },
     "not_on_wallbox": {
-      "message": "{title} is not an inverter. This action works on an inverter; a wallbox, iHomeManager or Logger entry has only its own diagnosis buttons, which run its own test."
+      "message": "{title} is not an inverter. Starting and stopping write to a register only an inverter has."
+    },
+    "no_capability_test": {
+      "message": "{title} has no capability test of its own yet. **Run read-only diagnosis** reads it."
+    },
+    "forced_startup_hybrid_only": {
+      "message": "Forced startup writes to a register only a hybrid inverter has, so it runs on one hybrid inverter and not on {title}. Leave *Forced startup only* off to run {title}'s own test."
     },
     "testimony_missing": {
       "message": "{title}: answer the diagnosis's questions before an extended test. An extended test writes settings and reads them back, and what it finds can only be understood together with the house it ran in — no register reports any of this. On Settings → Devices & services → Sungrow Modbus → Configure, under \"Contribute a capability diagnosis\", answer: \"How this inverter is connected\", \"Is a Modbus proxy in the path?\" and \"Is there another inverter here that is not a Sungrow?\". Each has an answer for every house — \"not sure\", \"I do not know\", \"no\" — so none of them asks you to guess. A read-only diagnosis runs without them."

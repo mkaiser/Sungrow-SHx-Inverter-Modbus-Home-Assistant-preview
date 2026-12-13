@@ -46,7 +46,10 @@ from .diagnosis_entities import (
     DiagnosisResultSensor,
     DiagnosisStepSensor,
     DiagnosisTestRunsSensor,
+    DocumentedTestRunsSensor,
+    DocumentedTestStatusSensor,
 )
+from .energybridge_descriptions import CHANNEL_2_DESCRIPTIONS, ENERGYBRIDGE_DESCRIPTIONS
 from .entity import (
     EnglishEntityId,
     SungrowBatteryEntity,
@@ -74,6 +77,29 @@ from .wallbox_descriptions import WALLBOX_DESCRIPTIONS
 PARALLEL_UPDATES = 0
 
 
+def _add_documented_test(
+    entry: SungrowConfigEntry,
+    runtime_data: SungrowRuntimeData,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Add auto repeat's sensors for a device whose own test is a documented table.
+
+    An SG and an iHomeManager: *next attempt*, the kept runs and the status
+    line, read from that table's ledger. A Logger has no table yet, so none.
+    """
+    from . import documented_capability_test as documented
+
+    if documented.kind_of(entry) is None:
+        return
+    async_add_entities(
+        [
+            DiagnosisNextStartSensor(runtime_data),
+            DocumentedTestRunsSensor(runtime_data),
+            DocumentedTestStatusSensor(runtime_data),
+        ]
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SungrowConfigEntry,
@@ -97,6 +123,7 @@ async def async_setup_entry(
                 DiagnosisResultSensor(runtime_data),
             ]
         )
+        _add_documented_test(entry, runtime_data, async_add_entities)
         polled = runtime_data.ihomemanager
         if polled:
             prefix, _info = runtime_data.device
@@ -115,7 +142,7 @@ async def async_setup_entry(
     if runtime_data.is_wallbox_only:
         assert runtime_data.wallbox is not None
         async_add_entities(
-            SungrowWallboxSensor(runtime_data.wallbox, description)
+            SungrowDeviceSensor(runtime_data.wallbox, description)
             for description in WALLBOX_DESCRIPTIONS
         )
         # And the diagnosis's sensors, the capability test's beside them.
@@ -149,9 +176,12 @@ async def async_setup_entry(
             DiagnosisResultSensor(runtime_data),
         ]
     )
-    if not runtime_data.is_string_inverter:
-        # No capability test on an SG: nothing here writes to one, so a
-        # summary of tests that can never run would only mislead.
+    if runtime_data.is_string_inverter:
+        _add_documented_test(entry, runtime_data, async_add_entities)
+    else:
+        # These count a hybrid's capability test ledger. An SG's own test
+        # (`documented_capability_test.py`) keeps its runs in a ledger of its
+        # own, which `_add_documented_test` reads instead.
         async_add_entities(
             [
                 DiagnosisNextStartSensor(runtime_data),
@@ -200,7 +230,8 @@ async def async_setup_entry(
     # The corrections, when the owner has said another inverter shares the
     # supply. Gated on an option rather than on a capability -- nothing the
     # inverter answers reveals a generator it cannot see, which is the whole
-    # problem -- so `corrects` asks the runtime data and not the hardware.
+    # problem -- so it asks the runtime data (`external_sources`), not the
+    # hardware.
     async_add_entities(
         SungrowExternalSensor(runtime_data, description)
         for description in EXTERNAL_SENSORS
@@ -227,15 +258,27 @@ async def async_setup_entry(
         )
 
     # The wallbox, when one answered behind this endpoint. One gate, unlike
-    # the battery's two: a wallbox either answers or it does not, and all
-    # four of its blocks came back on the one unit ever measured. The `_raw`
-    # codes and register 21313 have no descriptions, so there is nothing to
-    # filter out here.
+    # the battery's two: a wallbox either answers or it does not, and a block
+    # one refuses is its entities' availability (`SungrowDeviceEntity`), not
+    # a reason to make none. The `_raw` codes and register 21313 have no
+    # descriptions, so there is nothing to filter out here.
     wallbox = runtime_data.wallbox
     if wallbox is not None:
         async_add_entities(
-            SungrowWallboxSensor(wallbox, description)
+            SungrowDeviceSensor(wallbox, description)
             for description in WALLBOX_DESCRIPTIONS
+        )
+
+    # The EnergyBridge at unit 3, when one answered; its second channel only
+    # where that channel had counted something (`energybridge_channel_2`).
+    energybridge = runtime_data.energybridge
+    if energybridge is not None:
+        descriptions = ENERGYBRIDGE_DESCRIPTIONS
+        if runtime_data.energybridge_channel_2:
+            descriptions += CHANNEL_2_DESCRIPTIONS
+        async_add_entities(
+            SungrowDeviceSensor(energybridge, description)
+            for description in descriptions
         )
 
 
@@ -410,8 +453,8 @@ class SungrowEnergySensor(SungrowEntity, _IntegratesPower):
         super()._handle_coordinator_update()
 
 
-class SungrowWallboxSensor(SungrowDeviceEntity, SensorEntity):
-    """A sensor reading one value a wallbox reports about itself."""
+class SungrowDeviceSensor(SungrowDeviceEntity, SensorEntity):
+    """A sensor reading one value a wallbox or an EnergyBridge reports itself."""
 
     entity_description: SungrowSensorDescription
 

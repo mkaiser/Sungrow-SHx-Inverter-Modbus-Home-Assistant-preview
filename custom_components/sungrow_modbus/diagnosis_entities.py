@@ -17,8 +17,9 @@ rather than the inverter, and they belong under the diagnostic heading of
 the device page rather than among the readings. Every name starts
 *Diagnosis:* (`naming.py`), because that card sorts by name.
 
-Every inverter entry has the start and stop buttons, and an entry set up
-for the diagnosis alone has the rest, which are its only entities. The
+Every inverter entry has them, whatever its mode; on an entry set up for
+the diagnosis alone they are the only entities. A hybrid's capability test
+adds its own counters and summary, and an SG gets neither (`sensor.py`). The
 `run_diagnosis` and `run_capability_test` actions start the same runs.
 
 What runs is chosen in *Diagnosis: mode* and started by *Diagnosis: start*;
@@ -374,7 +375,7 @@ class DiagnosisProgressSensor(DiagnosisEntity, SensorEntity):
 class DiagnosisStepSensor(DiagnosisEntity, SensorEntity):
     """What the diagnosis is reading right now.
 
-    Its recorded history is the point of it: 19 probes in the order they
+    Its recorded history is the point of it: every probe, in the order it
     happened, which is what tells a maintainer *where* a slow link stalls
     rather than that it did.
     """
@@ -485,6 +486,82 @@ class DiagnosisTestRunsSensor(DiagnosisEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Runs auto repeat started since Start was pressed."""
         return {"runs_started": self._runner.continuous.runs_started}
+
+
+class DocumentedTestRunsSensor(DiagnosisTestRunsSensor):
+    """How many runs of a device's own test are kept: an SG's, an iHomeManager's.
+
+    Their test keeps its runs in a ledger of its own (`documented_runs`), which
+    the hybrid's sensor above does not read.
+    """
+
+    @property
+    def native_value(self) -> int:
+        """The number of kept runs."""
+        return len(self._runner.documented_runs)
+
+
+class DocumentedTestStatusSensor(DiagnosisEntity, SensorEntity):
+    """How far a device's own test has got, and what auto repeat waits on.
+
+    The documented table's counterpart of `CapabilityTestStatusSensor`, one
+    line too: `auto repeat · 1/2 established · 6 runs · waiting for:
+    feed_in_limitation_effect`. Established and awaited are the device
+    ledger's (`documented_ledger`), over the checks the owner allows; each
+    check's row is an attribute, kept out of the recorder.
+    """
+
+    _unrecorded_attributes = frozenset({"checks"})
+
+    def __init__(self, runtime_data: SungrowRuntimeData) -> None:
+        """Name it as the hybrid's status is named: it says the same thing."""
+        super().__init__(runtime_data, "capability_test_status")
+
+    def _counts(self) -> tuple[int, int, list[str]]:
+        """Return (established, allowed, awaited) over the checks allowed."""
+        from sungrow_modbus.capability_test import documented_ledger
+
+        from . import documented_capability_test as documented
+
+        runner = self._runner
+        allowed = documented.consented(runner.entry)
+        established = documented_ledger.established(runner.documented_runs)
+        awaited = [name for name, _need in runner.documented_awaited()]
+        return len(established & allowed), len(allowed), awaited
+
+    @property
+    def native_value(self) -> str:
+        """The one-line progress, or that no run is kept yet."""
+        runner = self._runner
+        prefix = f"{WAITING} · " if runner.continuous.active else ""
+        if not runner.documented_runs:
+            return f"{prefix}{ledger.NO_RUN_YET}"
+        established, allowed, awaited = self._counts()
+        line = (
+            f"{prefix}{established}/{allowed} established · "
+            f"{len(runner.documented_runs)} runs"
+        )
+        if awaited:
+            line += f" · waiting for: {', '.join(awaited)}"
+        return line[:MAX_STATE]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The counts, what is awaited, and each check's folded row."""
+        from sungrow_modbus.capability_test import documented_ledger
+
+        runner = self._runner
+        runs = runner.documented_runs
+        established, allowed, awaited = self._counts()
+        return {
+            **runner.continuous.attributes(),
+            "established": established,
+            "total": allowed,
+            "runs": len(runs),
+            "last_run_at": runs[-1].get("read_at") if runs else None,
+            "waiting_for": awaited,
+            "checks": documented_ledger.checks(runs),
+        }
 
 
 class ClearCapabilityTestHistoryButton(DiagnosisEntity, ButtonEntity):
@@ -704,7 +781,7 @@ class CapabilityTestCountSensor(DiagnosisEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """The checks in this bucket, by name."""
-        summary = (self._runner.tests or {}).get("summary") or {}
+        summary = ledger.counted(self._runner.tests or {})
         return {
             "checks": sorted(
                 name
@@ -724,8 +801,7 @@ class SkipEstablishedCapabilityTestsSwitch(
     run started at night for the import limit does not write every control
     again. Auto repeat always does, whatever this says. Off, a single run is
     the full test, which is also what can turn up a contradiction between two
-    runs. A check two runs disagree on is never left
-    out.
+    runs. A check two runs disagree on is never left out.
 
     Restored, because it gives no leave to write: it only narrows what a run
     that has leave writes. No permission either way, for the same reason.
@@ -858,10 +934,9 @@ class ControlsHeldByTestBinarySensor(DiagnosisEntity, BinarySensorEntity):
     """On while a capability test holds this entry's controls (`write_owner`).
 
     On every entry with controls, which stay available while held and
-    refuse: an automation
-    that writes then gets an error it can see, and a dashboard can hide them
-    behind this. A wallbox test writing this inverter's EV charger block
-    turns it on too, and names that entry.
+    refuse: an automation that writes then gets an error it can see, and a
+    dashboard can hide them behind this. A wallbox test writing this
+    inverter's EV charger block turns it on too, and names that entry.
     """
 
     def __init__(self, runtime_data: SungrowRuntimeData) -> None:

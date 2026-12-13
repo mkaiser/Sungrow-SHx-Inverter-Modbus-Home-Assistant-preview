@@ -122,8 +122,9 @@ def _scan_schema(network: str) -> probatio.Schema:
     ranges are in the field's help instead.
 
     **No port.** The honest question behind such a field -- "which number?" --
-    has a two-item answer this project already knows: `SCAN_PORTS`. A sweep
-    tries both. Somebody whose setup
+    has an answer this project already knows: `config_flow.SWEEP_PORTS`, every
+    port a Sungrow device serves Modbus on, and a sweep tries them all.
+    Somebody whose setup
     really is elsewhere, behind a proxy or a forwarded port, has the manual
     step, which is where a specific address and a specific port belong.
     """
@@ -290,9 +291,11 @@ def _testimony_schema(
             # similar-looking files from one house apart: a master, a slave
             # and two dongles otherwise produce four documents that look
             # alike. The box is on the screen and can be cleared before
-            # submitting, which is what makes it permission rather than an
-            # assumption; a document from somebody who cleared it reads
-            # `xxx.xxx` and is complete rather than damaged.
+            # submitting -- its section never starts folded
+            # (`options_flow.DIAGNOSIS_SECTION`) -- which is what makes it
+            # permission rather than an assumption; a document from somebody
+            # who cleared it reads `xxx.xxx` and is complete rather than
+            # damaged.
             probatio.Required(
                 CONF_PUBLISH_ADDRESS,
                 default=options.get(CONF_PUBLISH_ADDRESS, True),

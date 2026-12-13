@@ -56,7 +56,6 @@ from typing import Any
 
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
-from homeassistant.util import dt as dt_util
 from sungrow_modbus import (
     block_test,
     diagnosis as diagnosis_api,
@@ -68,6 +67,7 @@ from sungrow_modbus import (
 from sungrow_modbus.battery.device import PUBLISHED_NAMES as BATTERY_NAMES
 from sungrow_modbus.diagnosis import summarise as _summarise
 
+from . import recording
 from .const import (
     CONF_DIAGNOSIS_BATTERY,
     CONF_DIAGNOSIS_COMMENT,
@@ -103,6 +103,7 @@ def planned_steps(
     block_reads: int = 0,
     *,
     wallbox: bool = False,
+    energybridge: bool = False,
 ) -> int:
     """Count the reads a diagnosis will report progress for, before it starts.
 
@@ -121,9 +122,12 @@ def planned_steps(
 
     An inverter entry's wallbox is the one behind its dongle, read with the
     dongle's bands; a wallbox at its own address is an entry of its own, with a
-    read of its own (`device_diagnosis.wallbox_builder`).
+    read of its own (`device_diagnosis.wallbox_builder`). An EnergyBridge's
+    window is read whether or not the dump is on (`_async_meter`).
     """
     total = len(diagnosis.PROBES) + 1 + block_reads
+    if energybridge:
+        total += register_dump.block_count(register_dump.METER_BANDS)
     if dumping:
         total += register_dump.block_count()
         if wallbox:
@@ -228,6 +232,7 @@ async def async_build(
         dumping,
         block_test.planned_steps(blocks) if blocks else 0,
         wallbox=runtime.wallbox is not None,
+        energybridge=runtime.energybridge is not None,
     )
     done = 0
 
@@ -254,7 +259,7 @@ async def async_build(
     # part B's block for the serial; a caller cannot hand it either unshaped.
     document = diagnosis.assemble_document(
         command_line=f"{diagnosis.COLLECTED_BY_INTEGRATION} diagnostics",
-        read_at=dt_util.utcnow().isoformat(timespec="seconds").replace("+00:00", "Z"),
+        read_at=recording.utc_stamp(),
         user_inputs=_testimony(options),
         host=entry.data.get(CONF_HOST, ""),
         publish_address=bool(options.get(CONF_PUBLISH_ADDRESS, False)),
@@ -268,6 +273,7 @@ async def async_build(
         contention=_contention(runtime, block_test_run=blocks_measured is not None),
         register_dump=collected.register_dump,
         wallbox=collected.wallbox,
+        meter=collected.meter,
         block_read_test=(
             block_test.document(blocks_measured)
             if blocks_measured is not None
@@ -319,7 +325,7 @@ async def _async_build_string_inverter(
     del raw
     return string_inverter.document(
         command_line=f"{diagnosis.COLLECTED_BY_INTEGRATION} diagnostics",
-        read_at=dt_util.utcnow().isoformat(timespec="seconds").replace("+00:00", "Z"),
+        read_at=recording.utc_stamp(),
         user_inputs=_testimony(options),
         address_tail=diagnosis.address_tail(
             entry.data.get(CONF_HOST, ""),
@@ -406,6 +412,9 @@ class _EntrySource:
 
     async def wallbox(self, _collected: Any) -> dict[str, Any] | None:
         return await _async_wallbox(self.runtime, self.dumping, self.step)
+
+    async def meter(self, _collected: Any) -> dict[str, Any] | None:
+        return await _async_meter(self.runtime, self.step)
 
 
 def _lost(step: diagnosis_api.Step, error: BaseException) -> None:
@@ -578,3 +587,27 @@ async def _async_wallbox(
         bands=register_dump.WALLBOX_BANDS,
     )
     return diagnosis.wallbox_from_dump(device.unit_id, raw, path=path)
+
+
+async def _async_meter(runtime: Any, step: Step) -> dict[str, Any] | None:
+    """Return the EnergyBridge's section, when this entry polls one at unit 3.
+
+    Its whole window, 4096-4300, read raw as the terminal diagnosis reads it
+    (`dump.METER_BANDS`), with or without the owner's dump option: the map
+    is from the point table, and this reading is what confirms it. Masked
+    and given its stand-in by the package (`meter_from_dump`).
+    """
+    coordinator = runtime.energybridge
+    if coordinator is None:
+        return None
+    device = coordinator.device
+
+    def on_block(done: int, total: int, why: str) -> None:
+        step(f"reading the EnergyBridge's registers: {why} ({done} of {total})")
+
+    raw = await register_dump.async_dump(
+        device.async_read_words,
+        on_progress=on_block,
+        bands=register_dump.METER_BANDS,
+    )
+    return diagnosis.meter_from_dump(device.unit_id, raw)
