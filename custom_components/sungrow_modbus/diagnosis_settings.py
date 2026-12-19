@@ -2,7 +2,7 @@
 
 The same options **Configure** holds, under the same keys, so there is one
 answer to each question. Saving one never reloads the entry: each is read when
-a run starts, and a reload would end a collection (`_built_from` leaves
+a run starts, and a reload would end a collection (`build_inputs` leaves
 `RUN_OPTIONS` out).
 """
 
@@ -13,11 +13,8 @@ from typing import Any, TypedDict
 
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
-from sungrow_modbus.diagnosis_document import (
-    OTHER_INVERTER_CLAIMS,
-    PROXY_CLAIMS,
-    TRANSPORT_CLAIMS,
-)
+from sungrow_modbus.diagnosis_document import OTHER_INVERTER_CLAIMS
+from sungrow_modbus.document_transport import PROXY_CLAIMS, TRANSPORT_CLAIMS
 
 from . import testimony
 from .const import (
@@ -25,6 +22,7 @@ from .const import (
     CAPABILITY_TEST_PERMISSION_DEFAULT,
     CONF_CAPABILITY_TEST_CHARGE_WINDOW,
     CONF_CAPABILITY_TEST_DISCHARGE_WINDOW,
+    CONF_CAPABILITY_TEST_EMS_HEARTBEAT,
     CONF_CAPABILITY_TEST_EXPORT,
     CONF_CAPABILITY_TEST_IMPORT_LIMIT,
     CONF_CAPABILITY_TEST_PV_CUT,
@@ -102,6 +100,7 @@ class Permissions(TypedDict):
     charge_window: bool
     discharge_window: bool
     import_limit: bool
+    ems_heartbeat: bool
 
 
 def permissions(options: Mapping[str, Any]) -> Permissions:
@@ -117,6 +116,7 @@ def permissions(options: Mapping[str, Any]) -> Permissions:
         charge_window=allowed(CONF_CAPABILITY_TEST_CHARGE_WINDOW),
         discharge_window=allowed(CONF_CAPABILITY_TEST_DISCHARGE_WINDOW),
         import_limit=allowed(CONF_CAPABILITY_TEST_IMPORT_LIMIT),
+        ems_heartbeat=allowed(CONF_CAPABILITY_TEST_EMS_HEARTBEAT),
     )
 
 

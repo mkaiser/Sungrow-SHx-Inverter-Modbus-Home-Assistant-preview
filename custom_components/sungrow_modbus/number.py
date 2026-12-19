@@ -14,6 +14,7 @@ ported.
 
 from __future__ import annotations
 
+from contextlib import suppress
 import logging
 
 from modbus_connection import ModbusError, ModbusExceptionError
@@ -25,20 +26,37 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 from sungrow_modbus import FALLBACK_W, Capability
-from sungrow_modbus.battery import ceiling as battery_ceiling, family_of
+from sungrow_modbus.battery import LIMIT_FIELDS, ceiling as battery_ceiling, family_of
 from sungrow_modbus.capability_test import FORCE_DISCHARGE, FORCED_CMD
 from sungrow_modbus.hybrid_inverter import ev_charger, export_scale
+from sungrow_modbus.hybrid_inverter.capabilities import Family, family_for
+from sungrow_modbus.string_inverter.registers import LIMITATION_ON
 
 from .const import (
     CONF_BATTERY_MAX_POWER,
     CONF_EXPORT_WRITE_SCALE,
     CONF_EXPORT_WRITE_SCALE_FIRMWARE,
     CONF_EXPORT_WRITE_SCALE_PROBE,
+    CONF_MODE,
     DOMAIN,
+    MODE_DEVICES,
+    MODE_DIAGNOSTICS,
 )
-from .coordinator import SungrowConfigEntry, SungrowWallboxCoordinator
-from .entity import SungrowEntity, SungrowNumberDescription, write_failed
+from .coordinator import (
+    SungrowConfigEntry,
+    SungrowRuntimeData,
+    SungrowStringInverterCoordinator,
+    SungrowWallboxCoordinator,
+)
+from .entity import (
+    SungrowEntity,
+    SungrowNumberDescription,
+    SungrowStringInverterEntity,
+    WritingEntity,
+    write_failed,
+)
 from .number_descriptions import NUMBER_DESCRIPTIONS
+from .string_inverter_descriptions import POWER_LIMIT
 from .write_owner import (
     async_owner_wrote,
     refuse_while_cluster_tested,
@@ -66,6 +84,13 @@ EXPORT_LIMIT = "export_power_limit"
 EV_CHARGER_USER_CURRENT = "ev_charger_user_current"
 EV_CHARGER_MODE_KEY = "ev_charger_mode"
 
+#: The External EMS heartbeat (13080), and the EMS modes (13050) it runs in:
+#: External EMS and VPP. In any other the inverter takes a word and drops it.
+EMS_HEARTBEAT = "ems_heartbeat"
+EMS_MODE = "ems_mode_selection_raw"
+EMS_MODE_KEY = "ems_mode"
+HEARTBEAT_MODES = (3, 4)
+
 #: The wallbox's own rated current (input 21263), which bounds that current.
 WALLBOX_RATED_CURRENT = "rated_current"
 
@@ -82,6 +107,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up the settings this device actually has."""
     runtime_data = entry.runtime_data
+    if runtime_data.is_string_inverter:
+        if entry.data.get(CONF_MODE, MODE_DEVICES) != MODE_DIAGNOSTICS and (
+            runtime_data.limits_sg_power
+        ):
+            async_add_entities([SgPowerLimitNumber(runtime_data)])
+        return
     async_add_entities(
         _number_class(description)(runtime_data, description)
         for description in NUMBER_DESCRIPTIONS
@@ -95,6 +126,8 @@ def _number_class(description: SungrowNumberDescription) -> type[SungrowNumber]:
         return SungrowExportLimitNumber
     if description.field == EV_CHARGER_USER_CURRENT:
         return EvChargerUserCurrentNumber
+    if description.field == EMS_HEARTBEAT:
+        return EmsHeartbeatNumber
     return SungrowNumber
 
 
@@ -152,6 +185,7 @@ class SungrowNumber(SungrowEntity, NumberEntity):
         sungrow_capacity = None
         if Capability.SUNGROW_BATTERY in self._runtime_data.capabilities:
             sungrow_capacity = self._float("battery_capacity_high_precision")
+        code = self._field("sungrow_device_type_code")
         limit = battery_ceiling(
             configured_w=self.coordinator.config_entry.options.get(
                 CONF_BATTERY_MAX_POWER
@@ -163,6 +197,8 @@ class SungrowNumber(SungrowEntity, NumberEntity):
             battery_voltage_v=self._float("battery_voltage"),
             bdc_rated_power_w=self._field("bdc_rated_power"),
             discharging=self._bounds_a_discharge(),
+            on_sh_rt=family_for(None if code is None else int(code)) is Family.RT,
+            limit_register=self.entity_description.field in LIMIT_FIELDS,
         )
         return limit if limit is not None else FALLBACK_W
 
@@ -378,6 +414,40 @@ class SungrowExportLimitNumber(SungrowNumber):
         return None
 
 
+class EmsHeartbeatNumber(SungrowNumber):
+    """The seconds until the inverter leaves External EMS or VPP by itself.
+
+    A countdown, so what it shows falls between writes. An automation writes
+    it again to stay in the mode; when Home Assistant stops writing, the
+    inverter ends the charge and returns to self-consumption on its own.
+    """
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Restart the countdown, or refuse where the inverter would drop it."""
+        if not self._counts():
+            # The mode may have been set since the last poll, by an app or an
+            # energy manager: ask before refusing.
+            await self.coordinator.async_refresh()
+            if not self._counts():
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="ems_heartbeat_mode",
+                    translation_placeholders={
+                        "mode_entity": _sibling_select(
+                            self.hass,
+                            self.unique_id,
+                            self.entity_description.key,
+                            EMS_MODE_KEY,
+                        )
+                    },
+                )
+        await super().async_set_native_value(value)
+
+    def _counts(self) -> bool:
+        """Whether the inverter is in a mode the heartbeat runs in."""
+        return self._field(EMS_MODE) in HEARTBEAT_MODES
+
+
 class EvChargerUserCurrentNumber(SungrowNumber):
     """The managed wallbox's user-defined current, taken only in that mode.
 
@@ -462,6 +532,50 @@ class EvChargerUserCurrentNumber(SungrowNumber):
         )
 
 
+class SgPowerLimitNumber(WritingEntity, SungrowStringInverterEntity, NumberEntity):
+    """An SG's power limit, as a share of its rated power (holding 5008)."""
+
+    entity_description: SungrowNumberDescription
+    coordinator: SungrowStringInverterCoordinator
+
+    def __init__(self, runtime_data: SungrowRuntimeData) -> None:
+        """Initialize the entity."""
+        super().__init__(
+            runtime_data.string_inverter[POWER_LIMIT.component], POWER_LIMIT
+        )
+        self._runtime_data = runtime_data
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the limit the inverter holds, or None where it did not read."""
+        value = self.coordinator.device.field(self.entity_description.field)
+        return float(value) if isinstance(value, int | float) else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Switch the limitation on, then set it.
+
+        In the order that was watched working: the inverter takes the setting
+        only while the switch (5007) is on.
+        """
+        await self._async_write(
+            ("power_limitation_raw", LIMITATION_ON),
+            (self.entity_description.field, value),
+        )
+
+    async def async_refresh_after_write(self) -> None:
+        """Read the block twice and show the second answer.
+
+        A WiNet-S answers the first read after a write from its cache, and
+        this tier is next polled minutes later. The capability test reads
+        back the same way (`capability_test.documented`).
+        """
+        with suppress(ModbusError):
+            await self.coordinator.device.component(
+                self.entity_description.component
+            ).async_update()
+        await super().async_refresh_after_write()
+
+
 def ev_charger_mode_entity_id(
     hass: HomeAssistant, unique_id: str | None, key: str
 ) -> str:
@@ -470,9 +584,17 @@ def ev_charger_mode_entity_id(
     For the refusals of what the inverter takes only in user-defined mode:
     they name the select that sets it.
     """
+    return _sibling_select(hass, unique_id, key, EV_CHARGER_MODE_KEY)
+
+
+def _sibling_select(
+    hass: HomeAssistant, unique_id: str | None, key: str, select_key: str
+) -> str:
+    """Return the entity id of the same device's select, or its key if none."""
     if unique_id and unique_id.endswith(key):
-        mode_id = unique_id.removesuffix(key) + EV_CHARGER_MODE_KEY
         registry = er.async_get(hass)
-        if entity_id := registry.async_get_entity_id("select", DOMAIN, mode_id):
+        if entity_id := registry.async_get_entity_id(
+            "select", DOMAIN, unique_id.removesuffix(key) + select_key
+        ):
             return entity_id
-    return EV_CHARGER_MODE_KEY
+    return select_key

@@ -3,9 +3,9 @@
 `probatio` schemas, the option lists they offer, and the paragraphs of prose
 Home Assistant renders above them are not flow logic, and reading the flow
 should not mean scrolling past them. So the data lives here and the decisions
-live in `config_flow.py`. The split is along that
-line rather than along size -- anything that asks *what happens next* stayed
-behind.
+live in `config_flow.py`, `config_flow_search.py` and `config_flow_entry.py`.
+The split is along that line rather than along size -- anything that asks
+*what happens next* is there.
 """
 
 from __future__ import annotations
@@ -35,11 +35,8 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
 )
-from sungrow_modbus.diagnosis_document import (
-    OTHER_INVERTER_CLAIMS,
-    PROXY_CLAIMS,
-    TRANSPORT_CLAIMS,
-)
+from sungrow_modbus.diagnosis_document import OTHER_INVERTER_CLAIMS
+from sungrow_modbus.document_transport import PROXY_CLAIMS, TRANSPORT_CLAIMS
 
 from .const import (
     CLUSTER_MASTER,
@@ -122,7 +119,7 @@ def _scan_schema(network: str) -> probatio.Schema:
     ranges are in the field's help instead.
 
     **No port.** The honest question behind such a field -- "which number?" --
-    has an answer this project already knows: `config_flow.SWEEP_PORTS`, every
+    has an answer this project already knows: `config_flow_search.SWEEP_PORTS`, every
     port a Sungrow device serves Modbus on, and a sweep tries them all.
     Somebody whose setup
     really is elsewhere, behind a proxy or a forwarded port, has the manual
@@ -292,7 +289,7 @@ def _testimony_schema(
             # and two dongles otherwise produce four documents that look
             # alike. The box is on the screen and can be cleared before
             # submitting -- its section never starts folded
-            # (`options_flow.DIAGNOSIS_SECTION`) -- which is what makes it
+            # (`options_flow_page.DIAGNOSIS_SECTION`) -- which is what makes it
             # permission rather than an assumption; a document from somebody
             # who cleared it reads `xxx.xxx` and is complete rather than
             # damaged.

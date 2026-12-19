@@ -173,7 +173,7 @@ class TransitionLog:
                 ):
                     # The device says the block is not there, from the start:
                     # what a WiNet-S says of several on every setup. Not asked
-                    # again until the entry reloads (`_polled` in __init__).
+                    # again until the entry reloads (`entry_setup.polled`).
                     self.logger.debug(
                         "%s: %s is not there (%s); not asked again until reload",
                         self.name,
@@ -963,6 +963,17 @@ class SungrowRuntimeData:
         return bool(self.string_inverter)
 
     @property
+    def limits_sg_power(self) -> bool:
+        """Whether this SG's power limit is a control here, not a sensor.
+
+        Where a write was watched on its firmware, and the block answered.
+        """
+        if "sg_power_limit" not in self.string_inverter:
+            return False
+        device = self.inverter_coordinator.device
+        return bool(device.limits_power and device.serves("power_limitation_setting"))
+
+    @property
     def inverter_coordinator(self) -> InverterCoordinator[Any]:
         """Return a coordinator of the entry's own inverter, whichever kind.
 
@@ -970,7 +981,8 @@ class SungrowRuntimeData:
         registry entry, raw reads for a diagnosis.
         """
         polled: dict[str, Any] = self.coordinators or self.string_inverter
-        return next(iter(polled.values()))
+        first: InverterCoordinator[Any] = next(iter(polled.values()))
+        return first
 
     def coordinator_for(self, component: str) -> SungrowDataUpdateCoordinator:
         """Return the coordinator that owns a component's data."""

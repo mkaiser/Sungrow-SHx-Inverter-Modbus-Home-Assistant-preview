@@ -196,6 +196,14 @@ CONF_CAPABILITY_TEST_DISCHARGE_WINDOW = "capability_test_discharge_window"
 #: watched write the integration needs before it offers it as a control.
 CONF_CAPABILITY_TEST_IMPORT_LIMIT = "capability_test_import_limit"
 
+#: Let the capability test charge under External EMS until the heartbeat,
+#: register 13080, ends the charge (#808).
+#:
+#: A forced charge for under a minute, from the grid if there is no sun. A run
+#: with this on is the watched write a firmware needs before the integration
+#: offers the heartbeat as a control there.
+CONF_CAPABILITY_TEST_EMS_HEARTBEAT = "capability_test_ems_heartbeat"
+
 #: The capability test's permissions above, in the order the options page
 #: shows them.
 CAPABILITY_TEST_OPTIONS = (
@@ -205,6 +213,7 @@ CAPABILITY_TEST_OPTIONS = (
     CONF_CAPABILITY_TEST_CHARGE_WINDOW,
     CONF_CAPABILITY_TEST_DISCHARGE_WINDOW,
     CONF_CAPABILITY_TEST_IMPORT_LIMIT,
+    CONF_CAPABILITY_TEST_EMS_HEARTBEAT,
 )
 
 #: Let the capability test write to the wallbox (21203, 21204 and 21212, never
@@ -240,10 +249,18 @@ DEFAULT_CAPABILITY_TEST_IHM_READBACK = True
 CONF_CAPABILITY_TEST_IHM_FEED_IN = "capability_test_ihm_feed_in"
 DEFAULT_CAPABILITY_TEST_IHM_FEED_IN = True
 
+#: Let an iHomeManager's capability test force the battery to charge and to
+#: discharge for a minute each (8024-8026), and watch it follow. **Off until
+#: switched on**: it takes over the whole house's energy management, and no
+#: unit has been seen to put it back yet.
+CONF_CAPABILITY_TEST_IHM_FORCED = "capability_test_ihm_forced"
+DEFAULT_CAPABILITY_TEST_IHM_FORCED = False
+
 #: An iHomeManager's permissions, in the order its options page shows them.
 IHM_CAPABILITY_TEST_OPTIONS: tuple[tuple[str, bool], ...] = (
     (CONF_CAPABILITY_TEST_IHM_READBACK, DEFAULT_CAPABILITY_TEST_IHM_READBACK),
     (CONF_CAPABILITY_TEST_IHM_FEED_IN, DEFAULT_CAPABILITY_TEST_IHM_FEED_IN),
+    (CONF_CAPABILITY_TEST_IHM_FORCED, DEFAULT_CAPABILITY_TEST_IHM_FORCED),
 )
 
 #: An SG's permissions, in the order the options page shows them.
@@ -455,7 +472,8 @@ of its own, only the other entries' readings."""
 #: Every kind whose entry is only a diagnosis, found at unit 247.
 UNIT_247_KINDS = (KIND_IHOMEMANAGER, KIND_LOGGER)
 
-#: Entry data: the endpoint speaks Modbus inside TLS (a Logger on 516).
+#: Entry data: the endpoint speaks Modbus inside TLS (port 516: a Logger, or
+#: an inverter behind a WiNet-S with 502 off).
 CONF_TLS = "tls"
 
 #: Entry data: the owner typed this wallbox's address. A wallbox on LAN and
@@ -561,10 +579,12 @@ CONF_ADD_DEVICES = "add_devices"
 #: lands when something already holds 502 -- Sungrow's setting is "Modbus TCP
 #: on the iHM" rather than a port.
 #:
-#: 516 is deliberately absent. A WiNet-S serves the same Modbus over TLS
-#: there, which offers nothing 502 does not; a wallbox serves it on its own
-#: address, and the search offers that as a wallbox entry of its own
-#: (`KIND_WALLBOX`), never as an inverter endpoint.
+#: 516 is not among them. A WiNet-S serves the same Modbus over TLS there,
+#: which offers nothing 502 does not where 502 is on; a wallbox serves it on
+#: its own address, and the search offers that as a wallbox entry of its own
+#: (`KIND_WALLBOX`). Only an address where no wallbox answered on 516 and
+#: no inverter on these is asked for one there, inside TLS: a WiNet-S may
+#: come with 502 off (`config_flow_search`, T-189 (Inverter over TLS 516)).
 #:
 #: Not a question in the form: somebody whose next question would be "which
 #: number?" is better served by trying the two that are known.
