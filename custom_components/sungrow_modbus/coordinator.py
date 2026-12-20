@@ -41,6 +41,7 @@ from sungrow_modbus.hybrid_inverter.capabilities import (
     LINE_VOLTAGE_OUTPUT_TYPE,
     WITHHELD_FROM,
 )
+from sungrow_modbus.hybrid_inverter.registers import HISTORY_FIRST_YEAR, HISTORY_YEARS
 from sungrow_modbus.model import SETTLES_NOTHING
 from sungrow_modbus.wallbox.device import FAST as WALLBOX_FAST, SLOW as WALLBOX_SLOW
 
@@ -81,7 +82,27 @@ class PausableCoordinator:
     """
 
     data: Any
+    last_update_success: bool
     config_entry: ConfigEntry
+
+    @property
+    def paused(self) -> bool:
+        """Whether a diagnosis has the link, and a poll reads nothing."""
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        return bool(getattr(runtime, "polling_paused", False))
+
+    def just_read(self, component: str) -> bool:
+        """Whether the last poll read this component, so its values are new.
+
+        `data` alone cannot say: a paused poll returns the last report again,
+        and a poll that failed as a whole leaves it in place.
+        """
+        return (
+            self.last_update_success
+            and not self.paused
+            and self.data is not None
+            and component in self.data.updated
+        )
 
     def _skip_while_paused(self) -> UpdateReport | None:
         """Return what to report while paused, or None to go ahead and poll.
@@ -90,8 +111,7 @@ class PausableCoordinator:
         entry looks like one whose values are a little old -- which is what it
         is -- and not like one that has lost its inverter.
         """
-        runtime = getattr(self.config_entry, "runtime_data", None)
-        if runtime is None or not getattr(runtime, "polling_paused", False):
+        if not self.paused:
             return None
         return self.data if self.data is not None else UpdateReport()
 
@@ -137,6 +157,15 @@ class TransitionLog:
     def answering(self, component: str) -> bool:
         """Whether the entities reading this component are available."""
         return component in self._answered and component not in self._failing
+
+    def _keeps_values(self, report: UpdateReport) -> bool:
+        """Whether a block that failed this poll keeps its entities all the same.
+
+        A tier may hold one block only (`realtime_input`): its busy answers
+        are `UNSETTLED_POLLS`' to count, so one does not take the tier away.
+        Asked after `_log_transitions`.
+        """
+        return any(self.answering(name) for name in report.failed)
 
     def _log_transitions(self, report: UpdateReport) -> None:
         """Fold this poll's report in, logging each component lost or found."""
@@ -292,7 +321,7 @@ class InverterCoordinator[DeviceT: Inverter](
             ) from err
 
         self._log_transitions(report)
-        if self._nothing_answered(report):
+        if self._nothing_answered(report) and not self._keeps_values(report):
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="no_block_answered",
@@ -352,6 +381,15 @@ class SungrowDataUpdateCoordinator(InverterCoordinator[SungrowInverter]):
             )
             self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
             return
+        if self._new_year(runtime):
+            self._reload_scheduled = True
+            _LOGGER.info(
+                "%s: the inverter's clock is in a new year; reloading, so the "
+                "year's energy sensors are created",
+                self.name,
+            )
+            self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+            return
         gained = self.device.capabilities() - runtime.capabilities
         # A control setup withheld comes back only because the read that
         # withheld it was missed this time, so it is not growth.
@@ -370,6 +408,21 @@ class SungrowDataUpdateCoordinator(InverterCoordinator[SungrowInverter]):
             ", ".join(sorted(c.value for c in gained)),
         )
         self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+
+    def _new_year(self, runtime: SungrowRuntimeData) -> bool:
+        """Whether the inverter's clock went on by one year since setup.
+
+        By exactly one: any other step is a clock being set or a misread. Only
+        where the inverter keeps its energy by the year.
+        """
+        year = self.device.field("system_clock_year")
+        return (
+            Capability.ENERGY_HISTORY in runtime.capabilities
+            and runtime.clock_year is not None
+            and isinstance(year, int)
+            and year == runtime.clock_year + 1
+            and year < HISTORY_FIRST_YEAR + HISTORY_YEARS
+        )
 
     def _firmware_changed(self, at_setup: tuple[str | None, str | None]) -> str | None:
         """Name the firmware string that differs from setup's, or None.
@@ -795,6 +848,12 @@ class SungrowRuntimeData:
     poll that reads different ones knows the entry is out of date.
     """
 
+    clock_year: int | None = None
+    """The year on the inverter's clock at setup, or None where it did not read.
+
+    Which yearly sensors exist was decided from it (`sensor._year_holds_something`).
+    """
+
     output_type: int | None = None
     """What register 5002 said at setup: single phase, 3P4L or 3P3L.
 
@@ -1031,6 +1090,13 @@ class SungrowRuntimeData:
 
     After `diagnosis`, for the reason it gives. Auto repeat waits a while after
     one (`write_owner.owner_quiet_until`).
+    """
+
+    held_off: set[str] = field(default_factory=set)
+    """The fields a switch wrote off and holds so while the register catches up.
+
+    After `diagnosis`, for the reason it gives. For a control that decides on
+    such a field: its register still reads on (`switch.SungrowSwitch`).
     """
 
     recording: Any = None

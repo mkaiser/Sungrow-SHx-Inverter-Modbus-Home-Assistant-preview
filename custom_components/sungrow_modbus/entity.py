@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -427,6 +428,21 @@ class WritingEntity(EnglishEntityId):
         )
         await self.async_refresh_after_write()
 
+    async def _async_read_before_write(self) -> None:
+        """Read this entity's block now, for a write that depends on it.
+
+        The last poll may be a minute old, and the app or the inverter may
+        have changed the block since. A lost read leaves what was polled.
+        Refused where the write would be, before anything is sent.
+        """
+        refuse_while_test_writes(self._runtime_data, self.entity_id)
+        refuse_while_cluster_tested(
+            self.hass, self.coordinator.config_entry, self.entity_id
+        )
+        component = self.coordinator.device.component(self.entity_description.component)
+        with suppress(ModbusError):
+            await component.async_update()
+
     async def async_refresh_after_write(self) -> None:
         """Read the coordinator's registers back at once, past the debouncer.
 
@@ -539,11 +555,10 @@ class SungrowEntity(WritingEntity, CoordinatorEntity[SungrowDataUpdateCoordinato
         Stricter than `available`, which keeps a value through a busy
         dongle's few refusals: for what must not count a kept value twice.
         """
-        for component in self._sources:
-            report = self._runtime_data.coordinator_for(component).data
-            if report is None or component not in report.updated:
-                return False
-        return True
+        return all(
+            self._runtime_data.coordinator_for(component).just_read(component)
+            for component in self._sources
+        )
 
     @property
     def _sources(self) -> set[str]:

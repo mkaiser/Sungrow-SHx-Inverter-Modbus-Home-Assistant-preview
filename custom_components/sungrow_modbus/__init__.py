@@ -21,6 +21,7 @@ from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
     entity_registry as er,
+    issue_registry as ir,
 )
 from homeassistant.helpers.typing import ConfigType
 from sungrow_modbus import TIER_COMPONENTS, Capability, SungrowInverter
@@ -240,7 +241,9 @@ async def _async_take_over_legacy_ids(
             entry.title,
         )
         return
-    with_history = keys_for(await async_legacy_ids_with_history(hass, slot), slot)
+    with_history = keys_for(
+        await async_legacy_ids_with_history(hass, slot) or set(), slot
+    )
     claimed = async_claim_legacy_ids(hass, entry, serial, capabilities, with_history)
     _LOGGER.info(
         "%s took over %d entity ids from the YAML package",
@@ -257,6 +260,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: SungrowConfigEntry) ->
 
 
 def _with_owned_channel_2(
+    hass: HomeAssistant,
     entry: SungrowConfigEntry,
     inverter: Any,
     capabilities: frozenset[Capability],
@@ -269,7 +273,11 @@ def _with_owned_channel_2(
     clamp is there, so any reading, 0 W included, keeps it; a channel that
     does not answer at all is still absent.
     """
-    if entry.options.get(CONF_METER_CHANNEL_2, CHANNEL_2_NOT_SET) == CHANNEL_2_NOT_SET:
+    options = entry.options
+    if entry.unique_id and (site := cluster.site_of(hass, entry.unique_id)) is not None:
+        # The Site has the answer, where there is one.
+        options = site.options
+    if options.get(CONF_METER_CHANNEL_2, CHANNEL_2_NOT_SET) == CHANNEL_2_NOT_SET:
         return capabilities
     try:
         reading = inverter.field("meter_channel_2_total_active_power")
@@ -297,7 +305,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> b
 
     # Probed after the first poll, not before: every optional block looks
     # absent until something has actually been read.
-    capabilities = _with_owned_channel_2(entry, inverter, inverter.capabilities())
+    capabilities = _with_owned_channel_2(hass, entry, inverter, inverter.capabilities())
     _LOGGER.debug(
         "%s reports capabilities: %s",
         entry.title,
@@ -325,12 +333,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> b
         hass, entry, coordinators, await async_route(inverter)
     )
 
+    clock_year = inverter.field("system_clock_year")
     legacy_ids = entry.data.get(CONF_ENTITY_IDS) == ENTITY_IDS_MIGRATE
     entry.runtime_data = SungrowRuntimeData(
         coordinators,
         capabilities,
         intervals,
         firmware=firmware,
+        clock_year=clock_year if isinstance(clock_year, int) else None,
         output_type=inverter.output_type,
         inverter_device_id=inverter_device_id,
         battery=battery,
@@ -572,12 +582,12 @@ def _async_drop_unused_corrections(
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: SungrowConfigEntry, device_entry: dr.DeviceEntry
 ) -> bool:
-    """Let an owner delete a battery or wallbox this entry no longer finds.
+    """Let an owner delete a sub-device this entry no longer finds.
 
-    Never removed automatically: a pack or wallbox that did not answer at this
-    setup may answer at the next, and its device carries the history. Only
-    the owner knows it is gone for good. The inverter and every device this
-    setup found refuse, because the next poll would recreate them.
+    Never removed automatically: a pack, wallbox or EnergyBridge that did not
+    answer at this setup may answer at the next, and its device carries the
+    history. Only the owner knows it is gone for good. The inverter and every
+    device this setup found refuse, because the next poll would recreate them.
     """
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
@@ -592,7 +602,9 @@ async def async_remove_config_entry_device(
         [] if runtime.is_wallbox_only else [runtime.inverter_coordinator.device_info]
     )
     infos += [
-        c.device_info for c in (runtime.battery, runtime.wallbox) if c is not None
+        c.device_info
+        for c in (runtime.battery, runtime.wallbox, runtime.energybridge)
+        if c is not None
     ]
     in_use = set().union(*(_identifiers(info) for info in infos))
     return not device_entry.identifiers & in_use
@@ -626,6 +638,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> 
     if entry.data.get(CONF_KIND) == KIND_SITE:
         cluster.async_site_removed(hass, entry)
         return
+    _async_drop_issues(hass, entry)
     # Imported here rather than at module level, matching
     # `_async_check_capability_test` above: `check_pinned_library.py` reads this
     # module's `sungrow_modbus` imports, and `capability_test` pulls in the
@@ -660,6 +673,18 @@ async def async_remove_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> 
             runtime = getattr(other, "runtime_data", None)
             if getattr(runtime, "wallbox_elsewhere", None) == entry.unique_id:
                 hass.config_entries.async_schedule_reload(other.entry_id)
+
+
+@callback
+def _async_drop_issues(hass: HomeAssistant, entry: SungrowConfigEntry) -> None:
+    """Take the entry's repairs down with it: every issue id ends in its id.
+
+    Left up, one stands until Home Assistant restarts, offering to write to a
+    device that is no longer there.
+    """
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and issue_id.endswith(f"_{entry.entry_id}"):
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> bool:

@@ -50,6 +50,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 from sungrow_modbus import Capability
+from sungrow_modbus.document_privacy import stand_in
 
 from .const import CONF_ENTITY_IDS, CONF_LEGACY_SLOT, DOMAIN, ENTITY_IDS_MIGRATE
 from .derived_descriptions import DERIVED_BINARY_SENSORS, DERIVED_SENSORS
@@ -151,8 +152,8 @@ def async_legacy_suffix(hass: HomeAssistant, serial: str | None) -> str | None:
         state = hass.states.get(entity_id)
         if state is not None and state.state == serial:
             _LOGGER.debug(
-                "Serial %s matches the YAML package's %s slot (%s)",
-                serial,
+                "%s matches the YAML package's %s slot (%s)",
+                stand_in(serial),
                 suffix or "single-inverter",
                 entity_id,
             )
@@ -283,19 +284,24 @@ async def _async_recorded_suffix(hass: HomeAssistant, serial: str) -> str | None
         return None
     suffix = suffixes.pop()
     _LOGGER.debug(
-        "Serial %s was recorded in the YAML package's %s slot",
-        serial,
+        "%s was recorded in the YAML package's %s slot",
+        stand_in(serial),
         suffix or "single-inverter",
     )
     return suffix
 
 
 async def _async_numbered_slots_seen(hass: HomeAssistant) -> bool:
-    """Return whether a multi-inverter YAML file ever ran here."""
+    """Return whether a multi-inverter YAML file ever ran here, or may have.
+
+    A recorder that does not answer is no proof that none did: reading it so
+    would hand this inverter the unsuffixed slot, which may be another's.
+    """
     if any(async_legacy_entities(hass, suffix) for suffix in NUMBERED_SUFFIXES):
         return True
     wanted = set().union(*(legacy_entity_ids(s) for s in NUMBERED_SUFFIXES))
-    return bool(await async_ids_with_history(hass, wanted))
+    found = await _async_query_history(hass, wanted)
+    return found is None or bool(found)
 
 
 def legacy_entity_id(
@@ -405,7 +411,7 @@ def keys_for(entity_ids: set[str], suffix: str = "") -> frozenset[tuple[str, str
 
 async def async_legacy_ids_with_history(
     hass: HomeAssistant, suffix: str = ""
-) -> set[str]:
+) -> set[str] | None:
     """Return legacy ids the recorder still holds rows for.
 
     The registry lookup is the good path, but it is not the only evidence that
@@ -424,9 +430,10 @@ async def async_legacy_ids_with_history(
     thread themselves.
 
     Returns nothing when the recorder is not set up, which is legitimate: no
-    recorder means no history to preserve.
+    recorder means no history to preserve. `None` where the recorder gave no
+    answer.
     """
-    return await async_ids_with_history(hass, legacy_entity_ids(suffix))
+    return await _async_query_history(hass, legacy_entity_ids(suffix))
 
 
 async def async_ids_with_history(
@@ -437,6 +444,16 @@ async def async_ids_with_history(
     Nothing when the recorder is not set up or will not answer: no recorder
     means no history to preserve, and an unanswered question is not a reason
     to fail whatever asked it.
+    """
+    return await _async_query_history(hass, wanted) or set()
+
+
+async def _async_query_history(
+    hass: HomeAssistant, wanted: Collection[str]
+) -> set[str] | None:
+    """Return which of `wanted` the recorder holds rows for, `None` for no answer.
+
+    Without a recorder the answer is known, and is none of them.
     """
     if RECORDER_DOMAIN not in hass.config.components or not wanted:
         return set()
@@ -462,7 +479,7 @@ async def async_ids_with_history(
         # A database that will not answer is not a reason to fail setup; it
         # only means this piece of evidence is unavailable.
         _LOGGER.debug("Could not ask the recorder about entity ids: %s", err)
-        return set()
+        return None
 
 
 @callback
@@ -622,7 +639,16 @@ def _async_release(
     """
     existing = registry.async_get(legacy_id)
     if existing is None:
-        return True
+        if not _async_provided(hass, legacy_id):
+            return True
+        # An entity without a unique id, a template sensor in YAML for one: the
+        # registry knows nothing of it, and it holds the id all the same.
+        _LOGGER.warning(
+            "%s is provided by an entity that is not in the entity registry; "
+            "it keeps the id",
+            legacy_id,
+        )
+        return False
     if existing.platform == DOMAIN:
         # Ours already, from a previous setup of this entry.
         return True
@@ -746,6 +772,9 @@ async def async_plan_id_switch(
                 continue
             occupant = registry.async_get(legacy_id)
             if occupant is not None and occupant.platform == DOMAIN:
+                continue
+            if occupant is None and _async_provided(hass, legacy_id):
+                # Held by an entity the registry does not know.
                 continue
             targets[entity_id] = legacy_id
         else:

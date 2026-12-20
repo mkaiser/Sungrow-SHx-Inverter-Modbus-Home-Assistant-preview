@@ -70,8 +70,8 @@ async def async_setup_string_inverter(
 
     No firmware gate, no capability table, no battery or wallbox probe, no
     YAML package ids and not the hybrid's capability test: each is built on
-    the hybrid's map. Its own test is `documented_capability_test.py`
-    and means nothing here. What it shares with a hybrid entry is the link,
+    the hybrid's map and means nothing here. Its own capability test is
+    `documented_capability_test.py`. What it shares with a hybrid entry is the link,
     the device page, the tiers' intervals and the diagnosis.
     """
     unit = async_open_unit(hass, entry, entry.data[CONF_UNIT_ID])
@@ -348,6 +348,7 @@ async def async_setup_site(hass: HomeAssistant, entry: SungrowConfigEntry) -> bo
             cluster.async_check_members(hass, entry)
             cluster.async_adopt_external(hass, entry)
 
+    await cluster.async_take_over_corrected(hass, entry)
     cluster.async_check_members(hass, entry)
     cluster.async_adopt_external(hass, entry)
     entry.async_on_unload(

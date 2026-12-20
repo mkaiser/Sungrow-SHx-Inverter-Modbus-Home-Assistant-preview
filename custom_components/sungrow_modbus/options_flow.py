@@ -17,15 +17,22 @@ from sungrow_modbus.diagnosis_document import OTHER_INVERTER_YES
 from . import cluster
 from .config_flow_schemas import battery_options
 from .const import (
+    CHANNEL_2_GENERATOR,
+    CLUSTER_INDEPENDENT,
     CLUSTER_MASTER,
     CLUSTER_SLAVES,
     CONF_ADD_DEVICES,
     CONF_BATTERY_CAPACITY,
     CONF_DIAGNOSIS_OTHER_INVERTER,
     CONF_DIAGNOSIS_OTHER_INVERTER_DETAIL,
+    CONF_DIAGNOSIS_PROXY,
+    CONF_DIAGNOSIS_TRANSPORT,
     CONF_ENTITY_IDS,
+    CONF_EXTERNAL_SOURCES,
     CONF_INTERVALS,
     CONF_KIND,
+    CONF_MAKE_SITE,
+    CONF_METER_CHANNEL_2,
     CONF_PERMISSIONS,
     DEFAULT_PERMISSIONS,
     ENTITY_IDS_MIGRATE,
@@ -44,6 +51,14 @@ from .const import (
 )
 from .flow_entity_ids import flow_texts
 from .options_flow_devices import SungrowDevicePages
+
+#: The diagnosis section's choices that can be left empty. The form then leaves
+#: the key out, where an emptied text field sends "".
+CLEARABLE_ANSWERS = (
+    CONF_DIAGNOSIS_TRANSPORT,
+    CONF_DIAGNOSIS_PROXY,
+    CONF_DIAGNOSIS_OTHER_INVERTER,
+)
 
 
 class SungrowOptionsFlow(SungrowDevicePages):
@@ -82,6 +97,8 @@ class SungrowOptionsFlow(SungrowDevicePages):
             return await self.async_step_site()
         errors: dict[str, str] = {}
         if user_input is not None:
+            external = dict(user_input.get(SECTION_EXTERNAL, {}))
+            make_site = external.pop(CONF_MAKE_SITE, False)
             intervals = {
                 tier: int(value) for tier, value in user_input[SECTION_POLLING].items()
             }
@@ -93,9 +110,16 @@ class SungrowOptionsFlow(SungrowDevicePages):
                 problem := cluster.problem(
                     (asked := user_input.get(SECTION_CLUSTER, {})).get(CLUSTER_MASTER),
                     asked.get(CLUSTER_SLAVES, []),
+                    asked.get(CLUSTER_INDEPENDENT, []),
                 )
             ) is not None:
                 errors["base"] = problem
+            elif (
+                make_site
+                and not external.get(CONF_EXTERNAL_SOURCES)
+                and external.get(CONF_METER_CHANNEL_2) != CHANNEL_2_GENERATOR
+            ):
+                errors["base"] = "site_needs_generator"
             else:
                 if SECTION_CLUSTER in user_input:
                     # Before the rest of the page is built on this entry's
@@ -106,7 +130,16 @@ class SungrowOptionsFlow(SungrowDevicePages):
                             asked.get(CLUSTER_MASTER),
                             asked.get(CLUSTER_SLAVES, []),
                             cluster.hybrid_entries(self.hass),
+                            asked.get(CLUSTER_INDEPENDENT, []),
                         ),
+                    )
+                serial = self.config_entry.unique_id
+                if make_site and serial and not asked.get(CLUSTER_MASTER):
+                    # What is named in this section moves there by itself
+                    # (`cluster.async_adopt_external`). Asked of this one only,
+                    # so another hybrid set up later is still asked about.
+                    cluster.async_store(
+                        self.hass, cluster.record(serial, (), (serial,))
                     )
                 options: dict[str, Any] = {
                     **self.config_entry.options,
@@ -116,7 +149,7 @@ class SungrowOptionsFlow(SungrowDevicePages):
                         **self.config_entry.options.get(CONF_PERMISSIONS, {}),
                         **user_input[SECTION_PERMISSIONS],
                     },
-                    **user_input.get(SECTION_EXTERNAL, {}),
+                    **external,
                     **user_input[SECTION_DIAGNOSIS],
                     **user_input[SECTION_CAPABILITY_TEST],
                     **battery_options(user_input.get(SECTION_ADVANCED, {})),
@@ -128,6 +161,13 @@ class SungrowOptionsFlow(SungrowDevicePages):
                     # Emptied: the stored override goes, and the register is
                     # used again.
                     options.pop(CONF_BATTERY_CAPACITY, None)
+                for answer in CLEARABLE_ANSWERS:
+                    if answer not in user_input[SECTION_DIAGNOSIS]:
+                        # Cleared: the answer is taken back, not kept unseen
+                        # and published.
+                        options.pop(answer, None)
+                if options.get(CONF_DIAGNOSIS_OTHER_INVERTER) != OTHER_INVERTER_YES:
+                    options.pop(CONF_DIAGNOSIS_OTHER_INVERTER_DETAIL, None)
                 if (
                     user_input.get(CONF_ENTITY_IDS) == ENTITY_IDS_MIGRATE
                     and user_input[CONF_ENTITY_IDS] != self._entity_id_style()
@@ -173,7 +213,10 @@ class SungrowOptionsFlow(SungrowDevicePages):
         texts = await flow_texts(self)
         return self.async_show_form(
             step_id="init",
-            data_schema=self._async_options_schema(),
+            # Refused, the page keeps what was typed on it.
+            data_schema=self.add_suggested_values_to_schema(
+                self._async_options_schema(), user_input
+            ),
             errors=errors,
             # Every section's own evidence, in one place. A form has one set
             # of placeholders and the sections share them, so each of these

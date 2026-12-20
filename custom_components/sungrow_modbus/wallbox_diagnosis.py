@@ -56,7 +56,6 @@ from .wallbox_capability_test import (
     consented,
     firmware_of,
     managing_entry,
-    plausibility_store,
 )
 from .write_owner import holder
 
@@ -166,13 +165,6 @@ class WallboxDiagnosisRunner(DiagnosisRunner):
             self.hass, self.entry, firmware_of(self._wallbox_device())
         )
         return block
-
-    @callback
-    def async_observe(self, now: Any) -> None:
-        """Feed the wallbox's polled readings to its plausibility checks."""
-        if self.state.running:
-            return
-        self._async_observe_wallbox(now)
 
     async def _async_run(self, capability_test: bool = False) -> None:
         """Read the wallbox, then, with leave, run its checks; end in a state."""
@@ -336,7 +328,7 @@ class WallboxDiagnosisRunner(DiagnosisRunner):
 
     async def async_clear_readings(self) -> None:
         """Forget what the wallbox's readings checks have gathered."""
-        await plausibility_store(self.hass, self.entry).async_remove()
+        await self._wallbox_plausibility_save.async_remove()
         self.wallbox_plausibility = wallbox_plausibility.WallboxPlausibility()
         self.async_notify()
 

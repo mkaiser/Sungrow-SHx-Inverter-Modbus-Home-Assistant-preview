@@ -162,12 +162,13 @@ async def async_test_owns_writes(
     other's.
     """
     owner = WriteOwner(by=by, since=dt_util.utcnow())
-    held = list(entries)
-    for entry in held:
-        entry.runtime_data.write_owners.append(owner)
-        _async_restart_notice(entry)
-        _notify(entry)
+    held: list[SungrowConfigEntry] = []
     try:
+        for entry in entries:
+            entry.runtime_data.write_owners.append(owner)
+            held.append(entry)
+            _async_restart_notice(entry)
+            _notify(entry)
         yield
     finally:
         for entry in held:
@@ -203,23 +204,25 @@ def cluster_busy(
     ended in outcome 5 beside the host's run. No register says *which* cluster
     an inverter is in, so the owner's answer does: where a Site names this
     inverter, only its own cluster's members hold a run off, and a house with
-    two clusters tests them at once. Where no Site names it, every member on
-    this instance does, as one cluster.
+    two clusters tests them at once. Where no Site names it with a master or
+    slaves, every member on this instance does, as one cluster.
 
     Only runs of this Home Assistant are seen. A restore is never refused.
     """
-    from .cluster import members, site_of
+    from .cluster import cluster_members, site_of
     from .const import CONF_CLUSTER
 
     runtime = entry.runtime_data
     if Capability.CLUSTER_MEMBER not in runtime.capabilities:
         return None
     site = site_of(hass, entry.unique_id) if entry.unique_id else None
-    recorded = members(site.options[CONF_CLUSTER]) if site is not None else None
+    recorded = (
+        cluster_members(site.options[CONF_CLUSTER]) if site is not None else frozenset()
+    )
     for other in hass.config_entries.async_entries(DOMAIN):
         if other.entry_id == entry.entry_id:
             continue
-        if recorded is not None and other.unique_id not in recorded:
+        if entry.unique_id in recorded and other.unique_id not in recorded:
             continue
         theirs = getattr(other, "runtime_data", None)
         if (
@@ -359,7 +362,7 @@ async def _async_amend_inverter_leftover(
         entry.title,
         ", ".join(dropped),
     )
-    if not snapshot.values and snapshot.stopped_at is None:
+    if not snapshot.narrowed().values and snapshot.stopped_at is None:
         await async_forget(hass, entry)
         async_clear(hass, entry)
         return
