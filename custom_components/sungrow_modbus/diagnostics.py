@@ -73,7 +73,7 @@ from .const import (
 )
 from .coordinator import COMPONENT_TIERS, SungrowConfigEntry
 from .diagnosis_document import async_build
-from .migration import DESCRIPTIONS, legacy_entity_id
+from .migration import DESCRIPTIONS, all_legacy_ids
 from .site import NotReporting, Site
 from .site_descriptions import SITE_SENSORS, SungrowSiteSensorDescription
 
@@ -508,11 +508,13 @@ def _entities(hass: HomeAssistant, runtime: Any) -> dict[str, Any]:
 
     for platform, description in DESCRIPTIONS:
         if not runtime.serves(description):
-            reason = (
-                f"requires {description.requires.value}"
-                if description.requires is not None
-                else "component not polled"
-            )
+            withheld_by = description.withheld_by
+            if withheld_by is not None and withheld_by in runtime.capabilities:
+                reason = f"withheld by {withheld_by.value}"
+            elif description.requires is not None:
+                reason = f"requires {description.requires.value}"
+            else:
+                reason = "component not polled"
             skipped.setdefault(reason, []).append(description.key)
             continue
         entity_id = registry.async_get_entity_id(
@@ -521,7 +523,7 @@ def _entities(hass: HomeAssistant, runtime: Any) -> dict[str, Any]:
         if entity_id is None:
             continue
         created.append(entity_id)
-        if entity_id == legacy_entity_id(platform, description):
+        if entity_id in all_legacy_ids(platform, description):
             legacy_ids += 1
 
     return {

@@ -52,6 +52,13 @@ CONF_ENTITY_IDS = "entity_ids"
 ENTITY_IDS_MIGRATE = "migrate"
 """Take over the ids modbus_sungrow.yaml used, so history carries on."""
 
+ENTITY_IDS_MOVE = "move"
+"""Create device-scoped ids, and bring the YAML package's history to them.
+
+Kept as the entry's style, not only for its first setup: an entity that first
+appears later, a battery that was asleep, brings its history along too.
+"""
+
 ENTITY_IDS_NEW = "new"
 """Create device-scoped ids, leaving the YAML package's history where it is."""
 
@@ -301,10 +308,11 @@ CONF_WALLBOX_MANAGED_BY = "wallbox_managed_by"
 #: Which slot of a multi-inverter YAML install this entry's device was.
 #:
 #: `""` for a single-inverter package, `"_inv_2"` for the second inverter of a
-#: multi-inverter one. Entry **data** rather than an option: it is a fact about
-#: which history belongs to this device, settled once when the entry was made
-#: and never a preference to revise. Changing it later would point an entry at
-#: another inverter's years of readings.
+#: multi-inverter one, `"_2"` for the one the package's 2025 version had.
+#: Entry **data** rather than an option: it is a fact about which history
+#: belongs to this device, settled once when the entry was made and never a
+#: preference to revise. Changing it later would point an entry at another
+#: inverter's years of readings.
 #:
 #: Written at setup because that is the only moment it can be: working it out
 #: means reading the YAML package's own serial sensors, and the migration tells

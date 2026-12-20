@@ -36,9 +36,11 @@ error, and each asserted in `tests/test_migration.py`:
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections import Counter
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 import logging
+from types import MappingProxyType
 
 import attr
 from sqlalchemy.exc import SQLAlchemyError
@@ -47,18 +49,30 @@ from homeassistant.components.recorder import DOMAIN as RECORDER_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_RESTORED, Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
 from homeassistant.util import slugify
 from sungrow_modbus import Capability
 from sungrow_modbus.document_privacy import stand_in
 
-from .const import CONF_ENTITY_IDS, CONF_LEGACY_SLOT, DOMAIN, ENTITY_IDS_MIGRATE
+from .const import (
+    CONF_ENTITY_IDS,
+    CONF_LEGACY_SLOT,
+    DOMAIN,
+    ENTITY_IDS_MIGRATE,
+    ENTITY_IDS_MOVE,
+)
 from .derived_descriptions import DERIVED_BINARY_SENSORS, DERIVED_SENSORS
 from .entity import SungrowEntityDescription
+from .former_yaml import FORMER_YAML, YamlEntity
 from .history_descriptions import HISTORY_DESCRIPTIONS
 from .number_descriptions import NUMBER_DESCRIPTIONS
 from .select_descriptions import SELECT_DESCRIPTIONS
 from .sensor_descriptions import SENSOR_DESCRIPTIONS
+from .shipped_names import SHIPPED_NAMES
 from .switch_descriptions import SWITCH_DESCRIPTIONS
 
 _LOGGER = logging.getLogger(__name__)
@@ -114,7 +128,16 @@ _SERIAL_DESCRIPTION = next(
 #: first inverter: the generator makes an `_inv_1` file, so a two-inverter
 #: house may be running either the plain file plus `_inv_2`, or `_inv_1` plus
 #: `_inv_2`. Which is why this is a search rather than arithmetic on an index.
-LEGACY_SUFFIXES: tuple[str, ...] = ("", "_inv_1", "_inv_2", "_inv_3")
+#: `modbus_sungrow_second_inverter_experimental.yaml`, which went with the
+#: package's 2025 version, appends ` 2` and `_2` instead.
+SECOND_INVERTER_FILE = "_2"
+LEGACY_SUFFIXES: tuple[str, ...] = (
+    "",
+    "_inv_1",
+    "_inv_2",
+    "_inv_3",
+    SECOND_INVERTER_FILE,
+)
 
 
 @callback
@@ -161,8 +184,8 @@ def async_legacy_suffix(hass: HomeAssistant, serial: str | None) -> str | None:
     return None
 
 
-#: The slots only `modbus_sungrow_multiple_inverters_<n>.yaml` creates. One of
-#: them ever existing here is what makes the unsuffixed slot a guess.
+#: The slots only a file for more than one inverter creates. One of them ever
+#: existing here is what makes the unsuffixed slot a guess.
 NUMBERED_SUFFIXES: tuple[str, ...] = tuple(s for s in LEGACY_SUFFIXES if s)
 
 
@@ -180,7 +203,7 @@ def async_plain_slot_taken(hass: HomeAssistant, but: str | None = None) -> bool:
     """Whether an entry other than `but` has the unsuffixed slot's ids already."""
     return any(
         entry.entry_id != but
-        and entry.data.get(CONF_ENTITY_IDS) == ENTITY_IDS_MIGRATE
+        and entry.data.get(CONF_ENTITY_IDS) in (ENTITY_IDS_MIGRATE, ENTITY_IDS_MOVE)
         and stored_legacy_slot(entry) == ""
         for entry in hass.config_entries.async_entries(DOMAIN)
     )
@@ -227,20 +250,29 @@ def stored_legacy_slot(entry: ConfigEntry) -> str | None:
     return slot
 
 
-def _serial_ids(hass: HomeAssistant, suffix: str) -> set[str]:
-    """Return the ids one slot's serial sensor has, or had, in the recorder.
+def _serial_slots(hass: HomeAssistant, suffixes: Collection[str]) -> dict[str, str]:
+    """Return `{id: slot}` for the ids each slot's serial sensor has, or had.
 
-    The registry's id follows a rename; the slugified YAML name covers an
-    orphan somebody deleted, whose rows the recorder kept.
+    The slugified YAML name covers an orphan somebody deleted, whose rows the
+    recorder kept. The registry's id follows a rename and comes second, so it
+    wins: one inverter's serial sensor that the registry numbered `_2` is not
+    the second inverter's.
     """
-    ids = {legacy_entity_id(Platform.SENSOR.value, _SERIAL_DESCRIPTION, suffix)}
-    current = er.async_get(hass).async_get_entity_id(
-        LEGACY_SERIAL_DOMAIN,
-        LEGACY_SERIAL_PLATFORM,
-        f"{LEGACY_SERIAL_UNIQUE_ID}{suffix}",
-    )
-    ids.add(current)
-    return {entity_id for entity_id in ids if entity_id is not None}
+    slots: dict[str, str] = {}
+    for suffix in suffixes:
+        named = legacy_entity_id(Platform.SENSOR.value, _SERIAL_DESCRIPTION, suffix)
+        if named is not None:
+            slots[named] = suffix
+    registry = er.async_get(hass)
+    for suffix in suffixes:
+        current = registry.async_get_entity_id(
+            LEGACY_SERIAL_DOMAIN,
+            LEGACY_SERIAL_PLATFORM,
+            f"{LEGACY_SERIAL_UNIQUE_ID}{suffix}",
+        )
+        if current is not None:
+            slots[current] = suffix
+    return slots
 
 
 async def _async_recorded_suffix(hass: HomeAssistant, serial: str) -> str | None:
@@ -251,11 +283,15 @@ async def _async_recorded_suffix(hass: HomeAssistant, serial: str) -> str | None
     """
     if RECORDER_DOMAIN not in hass.config.components:
         return None
-    by_id = {
-        entity_id: suffix
-        for suffix in LEGACY_SUFFIXES
-        for entity_id in _serial_ids(hass, suffix)
-    }
+    second = await _async_second_inverter_file_ran(hass)
+    by_id = _serial_slots(
+        hass,
+        [
+            suffix
+            for suffix in LEGACY_SUFFIXES
+            if suffix != SECOND_INVERTER_FILE or second
+        ],
+    )
 
     from sqlalchemy import select
 
@@ -299,9 +335,30 @@ async def _async_numbered_slots_seen(hass: HomeAssistant) -> bool:
     """
     if any(async_legacy_entities(hass, suffix) for suffix in NUMBERED_SUFFIXES):
         return True
-    wanted = set().union(*(legacy_entity_ids(s) for s in NUMBERED_SUFFIXES))
+    wanted = set().union(
+        *(legacy_entity_ids(s) for s in NUMBERED_SUFFIXES if s != SECOND_INVERTER_FILE)
+    )
     found = await _async_query_history(hass, wanted)
-    return found is None or bool(found)
+    if found is None or found:
+        return True
+    return await _async_second_inverter_file_ran(hass) is not False
+
+
+async def _async_second_inverter_file_ran(hass: HomeAssistant) -> bool | None:
+    """Whether the 2025 file for a second inverter ran, `None` for no answer.
+
+    Its ids end in `_2`, and so does any id the registry numbered because two
+    versions of the package gave one name: an id alone proves nothing. The
+    unique ids do, as long as the registry has them. With those deleted it is
+    how many: that file gave every id its twin, the registry a few.
+    """
+    if async_legacy_entities(hass, SECOND_INVERTER_FILE):
+        return True
+    plain = await _async_query_history(hass, legacy_entity_ids())
+    twins = await _async_query_history(hass, legacy_entity_ids(SECOND_INVERTER_FILE))
+    if plain is None or twins is None:
+        return None
+    return bool(twins) and len(twins) * 2 > len(plain)
 
 
 def legacy_entity_id(
@@ -321,15 +378,24 @@ def legacy_entity_id(
     """
     if description.legacy_name is None:
         return None
-    name = description.legacy_name
-    if suffix:
-        name = f"{name} inv {suffix.removeprefix('_inv_')}"
-    return f"{platform}.{slugify(name)}"
+    return _slot_id(platform, description.legacy_name, suffix)
 
 
-def legacy_unique_id(description: SungrowEntityDescription, suffix: str = "") -> str:
-    """Return the YAML unique_id for one description in one inverter slot."""
-    return f"{description.legacy_unique_id}{suffix}"
+def _slot_id(platform: str, name: str, suffix: str) -> str:
+    """Return the id a YAML name had in one slot: `_inv_2` was ` inv 2` in it."""
+    return f"{platform}.{slugify(name + suffix.replace('_', ' '))}"
+
+
+def all_legacy_ids(
+    platform: str, description: SungrowEntityDescription, suffix: str = ""
+) -> tuple[str, ...]:
+    """Return every id the package gave this entity, today's first."""
+    former = FORMER_YAML.get((platform, description.key))
+    ids = (
+        legacy_entity_id(platform, description, suffix),
+        _slot_id(platform, former.name, suffix) if former else None,
+    )
+    return tuple(dict.fromkeys(i for i in ids if i is not None))
 
 
 def legacy_entity_ids(suffix: str = "") -> frozenset[str]:
@@ -341,7 +407,7 @@ def legacy_entity_ids(suffix: str = "") -> frozenset[str]:
     return frozenset(
         entity_id
         for platform, description in DESCRIPTIONS
-        if (entity_id := legacy_entity_id(platform, description, suffix)) is not None
+        for entity_id in all_legacy_ids(platform, description, suffix)
     )
 
 
@@ -371,19 +437,36 @@ def async_legacy_entities(
     what registered the entity finds where the history actually is, where
     slugifying the YAML's old name would claim an id nothing has written to
     for years.
+
+    Where the package's current entity is not there, its 2025 one is looked for
+    (`FORMER_YAML`). A house that ran both has both, and the current one is
+    where the newer history is.
     """
     registry = er.async_get(hass)
     found: dict[tuple[str, str], str] = {}
     for platform, description in DESCRIPTIONS:
-        if not (description.legacy_unique_id and description.legacy_platform):
-            continue
-        entity_id = registry.async_get_entity_id(
-            platform,
-            description.legacy_platform,
-            legacy_unique_id(description, suffix),
-        )
-        if entity_id is not None:
-            found[platform, description.key] = entity_id
+        known: list[YamlEntity] = []
+        if (
+            description.legacy_name
+            and description.legacy_unique_id
+            and description.legacy_platform
+        ):
+            known.append(
+                YamlEntity(
+                    description.legacy_platform,
+                    description.legacy_unique_id,
+                    description.legacy_name,
+                )
+            )
+        if (former := FORMER_YAML.get((platform, description.key))) is not None:
+            known.append(former)
+        for yaml in known:
+            entity_id = registry.async_get_entity_id(
+                platform, yaml.platform, f"{yaml.unique_id}{suffix}"
+            )
+            if entity_id is not None:
+                found[platform, description.key] = entity_id
+                break
     return found
 
 
@@ -400,13 +483,17 @@ def async_legacy_ids_known(hass: HomeAssistant, suffix: str = "") -> set[str]:
 
 
 @callback
-def keys_for(entity_ids: set[str], suffix: str = "") -> frozenset[tuple[str, str]]:
-    """Return the (platform, key) pairs whose un-renamed legacy id is here."""
-    return frozenset(
-        (platform, description.key)
+def keys_for(entity_ids: set[str], suffix: str = "") -> dict[tuple[str, str], str]:
+    """Return `{(platform, key): id}` for the un-renamed legacy ids given.
+
+    The package's current id where both it and the 2025 one are here.
+    """
+    return {
+        (platform, description.key): entity_id
         for platform, description in DESCRIPTIONS
-        if legacy_entity_id(platform, description, suffix) in entity_ids
-    )
+        for entity_id in reversed(all_legacy_ids(platform, description, suffix))
+        if entity_id in entity_ids
+    }
 
 
 async def async_legacy_ids_with_history(
@@ -453,6 +540,12 @@ async def _async_query_history(
 ) -> set[str] | None:
     """Return which of `wanted` the recorder holds rows for, `None` for no answer.
 
+    States or long-term statistics, because either outlives the other: the
+    recorder forgets an id in `states_meta` once its last state is purged, ten
+    days after the YAML package stopped unless the owner changed that, and keeps
+    its statistics for good. A rename into an id that has only those is refused
+    all the same.
+
     Without a recorder the answer is known, and is none of them.
     """
     if RECORDER_DOMAIN not in hass.config.components or not wanted:
@@ -461,17 +554,19 @@ async def _async_query_history(
     from sqlalchemy import select
 
     from homeassistant.components.recorder import get_instance
-    from homeassistant.components.recorder.db_schema import StatesMeta
+    from homeassistant.components.recorder.db_schema import StatesMeta, StatisticsMeta
     from homeassistant.components.recorder.util import session_scope
 
     def _query() -> set[str]:
         with session_scope(hass=hass, read_only=True) as session:
-            rows = session.execute(
-                select(StatesMeta.entity_id).where(
-                    StatesMeta.entity_id.in_(list(wanted))
+            return {
+                entity_id
+                for column in (StatesMeta.entity_id, StatisticsMeta.statistic_id)
+                for (entity_id,) in session.execute(
+                    select(column).where(column.in_(list(wanted)))
                 )
-            )
-            return {entity_id for (entity_id,) in rows if entity_id is not None}
+                if entity_id is not None
+            }
 
     try:
         return await get_instance(hass).async_add_executor_job(_query)
@@ -517,7 +612,7 @@ def async_claim_legacy_ids(
     entry: ConfigEntry,
     serial: str,
     capabilities: frozenset[Capability],
-    with_history: frozenset[tuple[str, str]] = frozenset(),
+    with_history: Mapping[tuple[str, str], str] = MappingProxyType({}),
 ) -> list[str]:
     """Register this integration's entities on the YAML package's ids.
 
@@ -546,10 +641,16 @@ def async_claim_legacy_ids(
     legacy = async_legacy_entities(hass, suffix)
 
     for platform, description in DESCRIPTIONS:
-        legacy_id = legacy.get((platform, description.key))
-        if legacy_id is None and (platform, description.key) in with_history:
-            # No registry entry left, but the recorder still has the rows.
-            legacy_id = legacy_entity_id(platform, description, suffix)
+        # Without a registry entry left, where the recorder still has the rows.
+        legacy_id = legacy.get((platform, description.key)) or with_history.get(
+            (platform, description.key)
+        )
+        if legacy_id is None and getattr(description, "legacy_only", False):
+            # It is created for the YAML package's id alone, so without a trace
+            # of the package left it still takes that one, if nobody has it.
+            wanted = legacy_entity_id(platform, description, suffix)
+            if wanted is not None and _async_free(hass, registry, wanted):
+                legacy_id = wanted
         if legacy_id is None:
             continue
         if (
@@ -567,6 +668,7 @@ def async_claim_legacy_ids(
         if registry.async_get_entity_id(platform, DOMAIN, unique_id) is not None:
             # Already registered, from an earlier run of this entry.
             continue
+        yaml = registry.async_get(legacy_id)
         if not _async_release(hass, registry, legacy_id):
             continue
 
@@ -600,6 +702,12 @@ def async_claim_legacy_ids(
             )
             registry.async_remove(created.entity_id)
             continue
+        if _off_by_default(registry, legacy_id) and (
+            yaml is None or yaml.disabled_by is None
+        ):
+            # Brought back disabled from that earlier entry, where it started
+            # so by default; the YAML package's was on.
+            registry.async_update_entity(legacy_id, disabled_by=None)
         claimed.append(legacy_id)
 
     return claimed
@@ -652,6 +760,15 @@ def _async_release(
     if existing.platform == DOMAIN:
         # Ours already, from a previous setup of this entry.
         return True
+    if existing.config_entry_id is not None:
+        # A YAML package's entity belongs to no config entry, so this is another
+        # integration's, disabled or not loaded just now.
+        _LOGGER.warning(
+            "%s belongs to the %s integration; it keeps the id",
+            legacy_id,
+            existing.platform,
+        )
+        return False
     if _async_provided(hass, legacy_id):
         _LOGGER.warning(
             "%s is still provided by the %s integration; remove the YAML "
@@ -698,6 +815,12 @@ class IdSwitch:
     #: Entities that exist with legacy ids only, removed on the way to modern
     #: ones. Their history stays under the id it was recorded on.
     dropped: list[str] = field(default_factory=list)
+    #: Entities with a YAML id that stay where they are: on an id the owner
+    #: chose, or because something else holds the target.
+    kept: list[str] = field(default_factory=list)
+    #: Moving entities to enable: the YAML package's was, and ours is disabled
+    #: only because the integration starts it so.
+    enable: set[str] = field(default_factory=set)
 
     @property
     def moved(self) -> int:
@@ -711,12 +834,14 @@ async def async_plan_id_switch(
     *,
     to_legacy: bool,
     suffix: str | None = None,
+    only: Collection[str] | None = None,
 ) -> IdSwitch:
     """Work out what switching this entry's entity ids would do.
 
-    Only entities still on the id the integration gave them are moved. One
-    somebody renamed by hand stays where they put it, in either direction,
-    because that id is a decision of theirs and not a style of ours.
+    Only entities still on an id the integration gave them are moved, by this
+    release or an earlier one (`_given_prefixes`). One somebody renamed by hand
+    stays where they put it, in either direction, because that id is a decision
+    of theirs and not a style of ours, and the plan names it.
 
     **Towards legacy ids** it is the setup flow's "migrate" made later. Where
     the legacy id still has the YAML package's rows, those continue -- that
@@ -730,7 +855,7 @@ async def async_plan_id_switch(
     into an id it knows and says so only in the log.
 
     `suffix` is the YAML slot, when the caller has just settled it; otherwise
-    the one stored with the entry.
+    the one stored with the entry. `only` narrows it to these entity ids.
     """
     plan = IdSwitch(to_legacy=to_legacy)
     registry = er.async_get(hass)
@@ -741,16 +866,18 @@ async def async_plan_id_switch(
         # entities count as on a legacy id, and an undetermined entry claimed
         # none.
         suffix = stored_legacy_slot(entry) or ""
-    legacy = async_legacy_entities(hass, suffix)
+    recorded = await async_legacy_ids_with_history(hass, suffix) if to_legacy else None
+    legacy = keys_for(recorded or set(), suffix) | async_legacy_entities(hass, suffix)
     every_legacy_id = legacy_entity_ids(suffix)
     reserved: set[str] = set()
     targets: dict[str, str] = {}
+    prefixes = _given_prefixes(hass, entry)
 
     for platform, description in DESCRIPTIONS:
         entity_id = registry.async_get_entity_id(
             platform, DOMAIN, f"{serial}_{description.key}"
         )
-        if entity_id is None:
+        if entity_id is None or (only is not None and entity_id not in only):
             continue
         registry_entry = registry.async_get(entity_id)
         if registry_entry is None:
@@ -759,22 +886,38 @@ async def async_plan_id_switch(
             platform, description, suffix
         )
         claimed = f"{platform}.{registry_entry.suggested_object_id}"
-        on_legacy = entity_id in (legacy_id, claimed) or (
+        on_legacy = entity_id in (
+            legacy_id,
+            claimed,
+            *all_legacy_ids(platform, description, suffix),
+        ) or (
             legacy_id is not None
             and entity_id not in every_legacy_id
             and _numbered(entity_id, legacy_id)
         )
 
+        given = entity_id == _automatic_id(registry, registry_entry) or bool(
+            _prefixes_of(entity_id, description.key) & prefixes
+        )
+
         if to_legacy:
             if on_legacy or legacy_id is None:
                 continue
-            if entity_id != _automatic_id(registry, registry_entry):
-                continue
             occupant = registry.async_get(legacy_id)
-            if occupant is not None and occupant.platform == DOMAIN:
-                continue
-            if occupant is None and _async_provided(hass, legacy_id):
+            if (
+                not given
+                # Ours, or another integration's: the package's has no entry.
+                or (
+                    occupant is not None
+                    and (
+                        occupant.platform == DOMAIN
+                        or occupant.config_entry_id is not None
+                    )
+                )
                 # Held by an entity the registry does not know.
+                or (occupant is None and _async_provided(hass, legacy_id))
+            ):
+                plan.kept.append(entity_id)
                 continue
             targets[entity_id] = legacy_id
         else:
@@ -782,6 +925,13 @@ async def async_plan_id_switch(
                 plan.dropped.append(entity_id)
                 continue
             if not on_legacy:
+                if legacy_id is not None and not given:
+                    plan.kept.append(entity_id)
+                continue
+            if only is not None and registry_entry.object_id_base is None:
+                # Just claimed, and not added by its platform yet: without a name
+                # and a device its id would be made of the serial number. The
+                # options switch moves such a one: an early release left it.
                 continue
             modern = _automatic_id(registry, registry_entry, reserved)
             reserved.add(modern)
@@ -796,6 +946,11 @@ async def async_plan_id_switch(
         else:
             plan.renames[entity_id] = target
             plan.archives[target] = await _async_archive_id(hass, target)
+        if to_legacy and _off_by_default(registry, entity_id):
+            yaml = registry.async_get(target)
+            # With its registry entry deleted, having recorded says it was on.
+            if target in occupied if yaml is None else yaml.disabled_by is None:
+                plan.enable.add(entity_id)
     return plan
 
 
@@ -808,6 +963,70 @@ def _numbered(entity_id: str, legacy_id: str) -> bool:
     """
     prefix, _, number = entity_id.rpartition("_")
     return prefix == legacy_id and number.isdecimal()
+
+
+def _off_by_default(registry: er.EntityRegistry, entity_id: str) -> bool:
+    """Whether an entity is disabled, and nobody but the integration did it."""
+    entry = registry.async_get(entity_id)
+    return (
+        entry is not None and entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    )
+
+
+def _prefixes_of(entity_id: str, key: str) -> set[str]:
+    """Return what stands before one of this entity's shipped names in its id.
+
+    Empty where the id ends in none of them, so somebody typed it. A number the
+    registry appended is not part of a name: two inverters of one model share
+    their device name, and the second one's ids all end in `_2`.
+    """
+    platform, object_id = entity_id.split(".", 1)
+    stem, _, number = object_id.rpartition("_")
+    candidates = (object_id, stem) if number.isdecimal() else (object_id,)
+    return {
+        candidate.removesuffix(slug).removesuffix("_")
+        for name in SHIPPED_NAMES.get((platform, key), ())
+        for candidate in candidates
+        if candidate == (slug := slugify(name)) or candidate.endswith(f"_{slug}")
+    }
+
+
+@callback
+def _given_prefixes(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
+    """Return what Home Assistant has put before this entry's entity names.
+
+    An id keeps what it was built from: the entity's name, the device's, and
+    the area's, each as it was when the entity was created or its id last
+    recreated. The names are known (`SHIPPED_NAMES`). The device's two names
+    and every area are tried. What neither has any more, a device since
+    renamed or an area since deleted, shows in the ids themselves: what stands
+    before the names of most entities was not typed one by one.
+    """
+    registry = er.async_get(hass)
+    areas = [area.name for area in ar.async_get(hass).async_list_areas()]
+    prefixes = {
+        slugify(f"{area} {name}")
+        for device in dr.async_entries_for_config_entry(
+            dr.async_get(hass), entry.entry_id
+        )
+        for name in (device.name, device.name_by_user)
+        if name
+        for area in ("", *areas)
+    }
+    seen: Counter[str] = Counter()
+    entities = 0
+    for platform, description in DESCRIPTIONS:
+        if description.legacy_name is None:
+            continue
+        entity_id = registry.async_get_entity_id(
+            platform, DOMAIN, f"{entry.unique_id}_{description.key}"
+        )
+        if entity_id is not None:
+            entities += 1
+            seen.update(_prefixes_of(entity_id, description.key))
+    return prefixes | {
+        prefix for prefix, count in seen.items() if count > max(1, entities / 2)
+    }
 
 
 def _automatic_id(
@@ -867,6 +1086,10 @@ def async_switch_entity_ids(
 
     for entity_id in plan.dropped:
         registry.async_remove(entity_id)
+
+    for entity_id in plan.enable:
+        # Before the moves, so a disabled entity's entry carries it along.
+        registry.async_update_entity(entity_id, disabled_by=None)
 
     for entity_id, target in plan.renames.items():
         if not _async_release(hass, registry, target):
