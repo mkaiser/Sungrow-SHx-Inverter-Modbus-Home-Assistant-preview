@@ -2,9 +2,12 @@
   "domain": "sungrow_modbus",
   "name": "Sungrow Modbus (preview)",
   "after_dependencies": [
+    "automation",
+    "blueprint",
     "dhcp",
     "frontend",
     "recorder",
+    "script",
     "zeroconf"
   ],
   "categories": [
@@ -35,9 +38,9 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant/issues",
   "requirements": [
-    "sungrow-modbus==0.1.82"
+    "sungrow-modbus==0.1.84"
   ],
-  "version": "0.1.82",
+  "version": "0.1.84",
   "zeroconf": [
     {
       "type": "_http._tcp.local.",
@@ -46,6 +49,10 @@
     {
       "type": "_http._tcp.local.",
       "name": "sungrow*"
+    },
+    {
+      "type": "_http._tcp.local.",
+      "name": "ihomemanager-webserver*"
     }
   ]
 }

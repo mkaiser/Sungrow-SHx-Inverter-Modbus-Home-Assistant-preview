@@ -29,7 +29,7 @@ from sungrow_modbus.energybridge import UNIT as ENERGYBRIDGE_UNIT
 from sungrow_modbus.hybrid_inverter.capabilities import with_sungrow_battery
 from sungrow_modbus.prober import Prober
 
-from . import cluster, recording, silent_units, subdevice_retry
+from . import cluster, modes, recording, silent_units, subdevice_retry, wallbox_address
 from .const import (
     CHANNEL_2_GENERATOR,
     CHANNEL_2_NOT_SET,
@@ -134,6 +134,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     # The dashboard module likewise: one static path and one module URL.
     await async_register_dashboard(hass)
     async_register_websocket(hass)
+    await modes.async_refresh(hass)
     return True
 
 
@@ -727,6 +728,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: SungrowConfigEntry) -> 
     await wallbox_snapshot_store(hass, entry).async_remove()
     if entry.unique_id and entry.data.get(CONF_KIND) is None:
         cluster.async_inverter_removed(hass, entry.unique_id)
+    wallbox_address.async_forget(hass, entry)
     if entry.data.get(CONF_KIND) == KIND_WALLBOX and entry.unique_id:
         # The inverter entry that left this wallbox to it reads it again.
         for other in hass.config_entries.async_entries(DOMAIN):

@@ -25,7 +25,7 @@ from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from sungrow_modbus import network_names
 
-from . import config_flow_probes as probes, mac
+from . import config_flow_probes as probes, mac, wallbox_address
 from .config_flow_schemas import (
     STEP_USER_DATA_SCHEMA,
     UNIT_247_DATA_SCHEMA,
@@ -41,10 +41,12 @@ from .const import (
     DEFAULT_NAME,
     DEFAULT_PORT,
     DOMAIN,
+    KIND_IHOMEMANAGER,
     KIND_SITE,
     KIND_WALLBOX,
     MODE_DEVICES,
     UNIT_247_KINDS,
+    UNIT_247_PORTS,
     WALLBOX_TLS_PORT,
 )
 from .flow_entity_ids import flow_texts
@@ -246,9 +248,9 @@ class SungrowConfigFlow(SungrowSearchSteps, domain=DOMAIN):
     async def async_step_zeroconf(
         self, discovery_info: ZeroconfServiceInfo
     ) -> ConfigFlowResult:
-        """Offer a WiNet-S or a wallbox that announced itself over mDNS.
+        """Offer a WiNet-S, a wallbox or an iHomeManager announced over mDNS.
 
-        Both advertise `_http._tcp` with a TXT record naming the device and
+        All advertise `_http._tcp` with a TXT record naming the device and
         its serial; a dongle's also names the inverter behind it (wiki: *Does
         a WiNet-S advertise over mDNS?*). The record decides only whether to
         **offer**: nothing Modbus is read here, because this runs at every
@@ -273,7 +275,7 @@ class SungrowConfigFlow(SungrowSearchSteps, domain=DOMAIN):
         host = discovery_info.host
         if advert.kind == "dongle":
             named = advert.inverter
-        elif advert.kind == "wallbox":
+        elif advert.kind in ("wallbox", KIND_IHOMEMANAGER):
             named = advert.board
         else:
             named = None
@@ -284,17 +286,16 @@ class SungrowConfigFlow(SungrowSearchSteps, domain=DOMAIN):
         self.context[CONTEXT_HOST] = host  # type: ignore[literal-required]
         if named.serial:
             await self.async_set_unique_id(named.serial)
-            # A wallbox's entry is its own address, so it follows a new one,
-            # unless its owner typed the address: one on LAN and WLAN may
-            # announce the other. An inverter's may be its LAN port while the
-            # dongle announces it: never moved from here, only left alone.
-            follows = advert.kind == "wallbox" and not any(
-                entry.unique_id == named.serial and entry.data.get(CONF_HOST_TYPED)
-                for entry in self._async_current_entries()
-            )
-            self._abort_if_unique_id_configured(
-                updates={CONF_HOST: host} if follows else None
-            )
+            # A wallbox's entry may be left without its address, so it is told
+            # of this one (`wallbox_address`). An inverter's may be its LAN
+            # port while the dongle announces it: never moved from here.
+            if advert.kind == "wallbox" and (
+                entry := self.hass.config_entries.async_entry_for_domain_unique_id(
+                    DOMAIN, named.serial
+                )
+            ):
+                wallbox_address.async_announced(self.hass, entry, host)
+            self._abort_if_unique_id_configured()
         model = named.model or (
             "Sungrow wallbox" if advert.kind == "wallbox" else DEFAULT_NAME
         )
@@ -401,7 +402,31 @@ class SungrowConfigFlow(SungrowSearchSteps, domain=DOMAIN):
                 }
             }
             return await self._async_add_wallbox(host)
+        if found["kind"] == KIND_IHOMEMANAGER:
+            return await self._async_add_announced_ihomemanager(host)
         return await self._async_identify_discovered(host)
+
+    async def _async_add_announced_ihomemanager(self, host: str) -> ConfigFlowResult:
+        """Add the iHomeManager at the first of its ports that answers.
+
+        Each port takes one connection, so one another client holds looks
+        closed and the next is asked. Its record's serial is not kept: the
+        entry is known by where it answers, as every iHomeManager's is.
+        """
+        for port in UNIT_247_PORTS:
+            who = await probes.async_probe_unit_247(self.hass, host, port, tls=False)
+            if who is None or who.kind != KIND_IHOMEMANAGER:
+                continue
+            key = f"{host}:{port}"
+            self._unit_247 = {
+                key: await probes.async_unit_247_row(
+                    who, host, port, tls=False, texts=await flow_texts(self)
+                )
+            }
+            return await self._async_add_unit_247(key)
+        return self.async_abort(
+            reason="ihomemanager_not_reached", description_placeholders={"host": host}
+        )
 
     async def _async_identify_discovered(self, host: str) -> ConfigFlowResult:
         """Identify a discovered inverter over Modbus, then take the search's path."""
