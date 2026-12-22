@@ -368,29 +368,27 @@ def async_register_inverter(
     )
 
 
-#: Raised while this is a preview, and taken out when it is not.
+#: Raised on the preview channel's last commit, which only its users get.
 #:
-#: The version number says the same thing to a machine -- a PEP 440
-#: pre-release is one `pip` will not install without `--pre` -- and the
-#: integration's name says it in the Add integration dialog. Neither is read
-#: by somebody who already has it running, and this is: one line in Settings >
-#: Repairs, which is where a tester looks when they wonder what is going on.
-#:
-#: Not fixable, because there is nothing to fix; it is a statement, and it
-#: goes away when the preview does.
-PREVIEW_ISSUE = "preview_release"
+#: The channel is archived and gets no further update, and the Marketplace
+#: cannot move an install from one repository to another: it refuses a
+#: domain another repository installed, and refuses to remove one still set
+#: up. So the switch is the five steps `doc/installing.md` lists, and this
+#: is where somebody running the preview looks. Not fixable: a repair cannot
+#: delete its own config entry or uninstall its own repository.
+HANDOVER_ISSUE = "preview_handover"
 
 
-def async_preview_notice(hass: HomeAssistant) -> None:
-    """Say once, where a tester will see it, that names may still change."""
+def async_handover_notice(hass: HomeAssistant) -> None:
+    """Tell a preview user, where they will look, how to move to the release."""
     ir.async_create_issue(
         hass,
         DOMAIN,
-        PREVIEW_ISSUE,
+        HANDOVER_ISSUE,
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
-        translation_key=PREVIEW_ISSUE,
-        learn_more_url=f"{DOCS_URL}entity_names.md",
+        translation_key=HANDOVER_ISSUE,
+        learn_more_url=f"{DOCS_URL}installing.md#coming-from-the-preview-channel",
     )
 
 
